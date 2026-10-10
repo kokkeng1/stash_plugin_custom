@@ -3,6 +3,7 @@
 
   const PLUGIN_ID = "softDelete";
   const TASK_NAME = "파일만 삭제 (DB 유지)";
+  const LOG_TASK  = "삭제 기록 (추천용)";
 
   // ── GraphQL 헬퍼 (origFetch 직접 호출 — 인터셉터 무한루프 방지) ──────────
   let origFetch;
@@ -28,6 +29,29 @@
       data?.findScene?.files?.forEach((f) => { if (f.path) files.push({ id: f.id, path: f.path }); });
     }));
     return files;
+  }
+
+  // 삭제 직전 기록용 정보 — DB에서까지 지우면 사라지므로 지우기 전에 모은다
+  async function querySceneRecords(sceneIds) {
+    const out = [];
+    await Promise.all(sceneIds.map(async (id) => {
+      const data = await gqlDirect(
+        `query ($id: ID!) { findScene(id: $id) { id title rating100
+           files { path fingerprints { type value } } } }`,
+        { id }
+      );
+      const sc = data?.findScene;
+      if (!sc) return;
+      out.push({
+        scene_id: Number(sc.id),
+        title: sc.title || "",
+        rating100: sc.rating100 ?? null,
+        paths: (sc.files || []).map((f) => f.path),
+        oshash: (sc.files || []).flatMap((f) =>
+          (f.fingerprints || []).filter((fp) => fp.type === "oshash").map((fp) => fp.value)),
+      });
+    }));
+    return out;
   }
 
   // ── 삭제 다이얼로그 감지 → 체크박스 주입 ────────────────────────────────
@@ -66,6 +90,17 @@
       </label>`;
     genCheck.insertAdjacentElement("afterend", div);
 
+    // ── "추천에 반영" 체크박스 — 해제하면 이 삭제는 추천 학습에서 '싫어함'으로 쓰지 않는다 ──
+    const rec = document.createElement("div");
+    rec.className = "form-check";
+    rec.innerHTML = `
+      <input type="checkbox" id="soft-delete-rec" class="form-check-input" checked>
+      <label class="form-check-label" for="soft-delete-rec">
+        추천에 반영
+        <small style="color:#aaa;margin-left:6px">(해제: 중복·정리 등 취향과 무관한 삭제)</small>
+      </label>`;
+    div.insertAdjacentElement("afterend", rec);
+
     // 초기 상태: DB 유지 모드 (미체크) → 생성 콘텐츠 비활성화
     genCb.disabled = true;
     genCheck.style.opacity = "0.4";
@@ -79,6 +114,12 @@
       genCheck.style.opacity = keepDb ? "0.4" : "";
       genCheck.title = keepDb ? "DB를 유지할 경우 생성 콘텐츠도 유지됩니다" : "";
     });
+  }
+
+  // "추천에 반영" — 다이얼로그 밖에서 지워진 경우(체크박스 없음)는 반영으로 본다
+  function reflectInRecommender() {
+    const cb = document.getElementById("soft-delete-rec");
+    return cb === null || cb.checked;
   }
 
   // "DB에서도 삭제" 체크박스가 해제(= DB 유지 모드)인지 확인
@@ -115,16 +156,36 @@
       return origFetch.call(this, url, opts, ...rest);
     }
 
-    // "DB에서도 삭제" 체크됐으면 → 기존 동작
-    if (!isKeepDbMode()) {
-      return origFetch.call(this, url, opts, ...rest);
-    }
-
-    // ── DB 유지 모드 ──────────────────────────────────────────────────────
     // variables 구조: { input: { ids, delete_file, ... } } 또는 플랫 구조 모두 처리
     const input      = body?.variables?.input ?? body?.variables ?? {};
     const sceneIds   = (input.ids ?? (input.id ? [input.id] : []));
     const deleteFile = input.delete_file ?? input.deleteFile ?? false;
+    const keepDb     = isKeepDbMode();
+
+    // ── 삭제 기록 (stash-recommender가 읽는다) — 지우기 전에, 어느 모드든 ──
+    if (sceneIds.length > 0) {
+      try {
+        const records = await querySceneRecords(sceneIds);
+        const reflect = reflectInRecommender();
+        const mode = keepDb ? "soft" : "full";
+        records.forEach((r) => Object.assign(r, { reflect, mode, delete_file: deleteFile }));
+        await gqlDirect(
+          `mutation RunTask($pid: ID!, $tn: String, $am: Map) {
+             runPluginTask(plugin_id: $pid, task_name: $tn, args_map: $am)
+           }`,
+          { pid: PLUGIN_ID, tn: LOG_TASK, am: { mode: "log_deletion", records: JSON.stringify(records) } }
+        );
+      } catch (e) {
+        console.error("[softDelete] 삭제 기록 오류 (삭제는 그대로 진행):", e);
+      }
+    }
+
+    // "DB에서도 삭제" 체크됐으면 → 기존 동작
+    if (!keepDb) {
+      return origFetch.call(this, url, opts, ...rest);
+    }
+
+    // ── DB 유지 모드 ──────────────────────────────────────────────────────
 
     if (deleteFile && sceneIds.length > 0) {
       const fileInfos = await queryFileInfo(sceneIds);

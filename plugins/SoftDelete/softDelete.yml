@@ -1,6 +1,7 @@
 name: Soft Delete
 description: DB는 유지하고 파일만 삭제하는 옵션을 씬 삭제 다이얼로그에 추가합니다.
-version: 1.0
+version: 1.1
+url: https://github.com/kokkeng1/stash_plugin_custom
 
 exec:
   - python
@@ -16,3 +17,7 @@ tasks:
     description: 물리 파일만 삭제하고 DB 레코드는 유지합니다.
     defaultArgs:
       mode: soft_delete
+  - name: 삭제 기록 (추천용)
+    description: 삭제 다이얼로그가 지우기 직전에 부른다 — 영상 정보와 "추천에 반영" 여부를 softDelete-deletions.jsonl에 남긴다. 직접 실행하면 아무 일도 하지 않는다.
+    defaultArgs:
+      mode: log_deletion

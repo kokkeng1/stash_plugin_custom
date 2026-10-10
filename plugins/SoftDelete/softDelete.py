@@ -2,6 +2,7 @@ import sys
 import json
 import os
 import sqlite3
+from datetime import datetime
 
 
 def log(msg, level="info"):
@@ -18,6 +19,21 @@ def get_db_path():
     plugin_dir = os.path.dirname(os.path.abspath(__file__))
     stash_dir  = os.path.dirname(os.path.dirname(plugin_dir))
     return os.path.join(stash_dir, "stash-go.sqlite")
+
+
+def get_deletion_log_path():
+    # 플러그인 폴더 밖에 둔다 — 플러그인을 다시 설치·업데이트해도 기록이 남게
+    # {stash}/softDelete-deletions.jsonl — stash-recommender가 읽는다
+    return os.path.join(os.path.dirname(get_db_path()), "softDelete-deletions.jsonl")
+
+
+def log_deletions(records):
+    """삭제 직전 정보 + "추천에 반영" 여부를 한 줄씩 남긴다. 지울 때마다 덧붙이기만 한다."""
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    with open(get_deletion_log_path(), "a", encoding="utf-8") as f:
+        for r in records:
+            f.write(json.dumps({"time": now, **r}, ensure_ascii=False) + "\n")
+    return len(records)
 
 
 def unlink_file_from_scene(db_path, file_paths):
@@ -55,6 +71,13 @@ def main():
         args = input_data.get("args", {})
 
         mode = args.get("mode", "")
+        if mode == "log_deletion":
+            records = json.loads(args.get("records") or "[]")
+            n = log_deletions(records)
+            reflect = sum(1 for r in records if r.get("reflect", True))
+            log(f"삭제 기록 {n}건 (추천에 반영 {reflect}건)")
+            sys.stdout.write(json.dumps({"logged": n}))
+            return
         if mode != "soft_delete":
             sys.stdout.write("{}")
             return
