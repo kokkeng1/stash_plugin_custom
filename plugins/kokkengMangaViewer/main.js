@@ -28,13 +28,21 @@
           data.data.configuration.plugins[PLUGIN_ID]) ||
         {};
     } catch (e) {
-      pluginConfig = {};
+      pluginConfig = null; // 다음에 다시 읽는다 — saveConfig 는 이걸 보고 저장을 그만둔다
+      return {};
     }
     return pluginConfig;
   }
 
   async function saveConfig(updates) {
+    // configurePlugin 은 통째로 바꾼다 — 다른 곳에서 바꾼 값을 지우지 않게 저장 직전에 새로 읽는다 (R12)
+    pluginConfig = null;
     const cfg = await loadConfig();
+    if (pluginConfig === null) {
+      // 못 읽은 채 통째로 쓰면 다른 설정이 다 지워진다
+      console.error("[kmv] 설정을 못 읽어 저장하지 않음");
+      return cfg;
+    }
     const newCfg = Object.assign({}, cfg, updates);
     try {
       await fetch("/graphql", {
@@ -86,7 +94,7 @@
 .gallery-card-image {
   width: 100% !important;
   height: auto !important;
-  aspect-ratio: 4 / 5 !important;
+  aspect-ratio: var(--kmv-thumb-ratio, 4 / 5) !important;
   object-fit: cover !important;
   object-position: top center;
 }
@@ -131,6 +139,9 @@
 .kmv-lb-scroll-active .Lightbox-carousel {
   display: none;
 }
+.kmv-lb-scroll-active .Lightbox-header-indicator > b:not(.kmv-scroll-indicator) {
+  display: none;
+}
 .kmv-lb-scroll-active .Lightbox-header,
 .kmv-lb-scroll-active .Lightbox-footer {
   z-index: 101;
@@ -163,6 +174,13 @@
       removeStyle("kmv-dark-background");
     }
     if (cfg.galleryFillThumbnail) {
+      // 비율 설정 (R13) — 비었거나 CSS 가 못 읽는 값이면 4 / 5
+      var ratio = String(cfg.galleryThumbnailRatio || "").trim();
+      if (ratio && CSS.supports("aspect-ratio", ratio)) {
+        document.documentElement.style.setProperty("--kmv-thumb-ratio", ratio);
+      } else {
+        document.documentElement.style.removeProperty("--kmv-thumb-ratio");
+      }
       injectStyle("kmv-gallery-fill-thumbnail", CSS_GALLERY_FILL_THUMBNAIL);
     } else {
       removeStyle("kmv-gallery-fill-thumbnail");
@@ -217,53 +235,46 @@
   // ── Lightbox Scroll Mode ───────────────────────────────────────────────────
 
   var SCROLL_ID = "kmv-lb-scroll";
+  var syncingKey = false; // 맞추기(moveStashTo)가 보내는 좌우 키 — 세로 모드 키 가로채기에서 뺀다
 
-  // 현재 Lightbox carousel에서 보이는 이미지의 ID 반환 (src 파싱)
-  function getLbCurrentImageId(lb) {
-    var img = lb.querySelector(".Lightbox-carousel-image img");
-    if (!img || !img.src) return null;
-    var m = img.src.match(/\/image\/(\d+)\//);
+  function idFromSrc(src) {
+    var m = src && src.match(/\/image\/(\d+)\//);
     return m ? m[1] : null;
   }
 
-  // carousel 이미지 src가 채워질 때까지 기다린 후 ID 반환
-  function waitForCarouselImageId(lb) {
-    return new Promise(function (resolve) {
-      function read() {
-        var id = getLbCurrentImageId(lb);
-        if (id) { resolve(id); return true; }
-        return false;
-      }
-      if (read()) return;
-      var obs = new MutationObserver(function () { if (read()) obs.disconnect(); });
-      obs.observe(lb, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
-      setTimeout(function () { obs.disconnect(); resolve(null); }, 1500);
-    });
+  // Stash 가 지금 가리키는 장 = 아래 막대의 그림 링크 (R17).
+  // 캐러셀의 첫 img 는 지금 장의 앞 장이라(앞·지금·다음 셋을 그린다) 쓰지 않는다
+  function stashCurrentId(lb) {
+    var a = lb.querySelector(".Lightbox-footer .image-link");
+    var m = a && (a.getAttribute("href") || "").match(/\/images\/(\d+)/);
+    return m ? m[1] : null;
   }
 
-  // 스크롤 컨테이너에서 가장 많이 보이는 row의 이미지 ID 반환
+  // 스크롤 컨테이너에서 가장 많이 보이는 row
   // getBoundingClientRect 사용 → CSS transform/scale 환경에서도 정확한 화면 좌표 기준
-  function getScrollCurrentImageId(scrollEl) {
+  function getScrollCurrentRow(scrollEl) {
     var rows = scrollEl.querySelectorAll(".kmv-lb-scroll-row");
     var cRect = scrollEl.getBoundingClientRect();
-    var bestId = null;
+    var best = null;
     var bestArea = 0;
     rows.forEach(function (row) {
       var rRect = row.getBoundingClientRect();
       var visible = Math.max(0, Math.min(rRect.bottom, cRect.bottom) - Math.max(rRect.top, cRect.top));
       if (visible > bestArea) {
         bestArea = visible;
-        var img = row.querySelector("img");
-        if (img) {
-          var m = img.src.match(/\/image\/(\d+)\//);
-          bestId = m ? m[1] : null;
-        }
+        best = row;
       }
     });
-    return bestId;
+    return best;
   }
 
-  // .Lightbox-display가 DOM에 나타날 때까지 대기 (캐시된 config로 즉시 실행될 때 대응)
+  function getScrollCurrentImageId(scrollEl) {
+    var row = getScrollCurrentRow(scrollEl);
+    var img = row && row.querySelector("img");
+    return img ? idFromSrc(img.src) : null;
+  }
+
+  // .Lightbox-display 가 나타날 때까지 기다린다. 갤러리 정보가 늦게 와도 켜지게 시간 제한은 두지 않는다 (R17)
   function waitForDisplay(lb) {
     return new Promise(function (resolve) {
       var el = lb.querySelector(".Lightbox-display");
@@ -273,38 +284,101 @@
         if (el) { obs.disconnect(); resolve(el); }
       });
       obs.observe(lb, { childList: true, subtree: true });
-      setTimeout(function () { obs.disconnect(); resolve(null); }, 2000);
     });
   }
 
-  // imageId를 받아서 해당 이미지부터 시작. 없으면 carousel에서 읽어서 대기
-  async function activateScrollMode(lb, imageId) {
-    var display = await waitForDisplay(lb);
-    if (!display) return;
-    if (display.querySelector("#" + SCROLL_ID)) return;
+  function waitUntil(test, ms) {
+    return new Promise(function (resolve) {
+      var end = Date.now() + ms;
+      (function tick() {
+        if (test()) resolve(true);
+        else if (Date.now() > end) resolve(false);
+        else setTimeout(tick, 16);
+      })();
+    });
+  }
+
+  // Stash 의 지금 장을 targetId 로 옮긴다 (R18) — 아래 막대 별점·정보와 끌 때 돌아갈 장이 보던 장이 되게.
+  // 같은 묶음(40장)이면 썸네일 클릭, 아니면 묶음 끝 장에서 좌우 키로 옆 묶음을 부른다
+  async function moveStashTo(lb, targetId, order) {
+    var stuck = 0;
+    for (var guard = 0; guard < order.length + 5; guard++) {
+      if (!lb.isConnected) return;
+      var cur = stashCurrentId(lb);
+      if (!cur) {
+        // 묶음을 불러오는 중
+        if (!(await waitUntil(function () { return !lb.isConnected || stashCurrentId(lb); }, 5000))) return;
+        continue;
+      }
+      if (cur === targetId) return;
+      var navs = Array.prototype.slice.call(lb.querySelectorAll(".Lightbox-nav-image"));
+      var navIds = navs.map(function (n) {
+        var img = n.querySelector("img");
+        return img ? idFromSrc(img.src) : null;
+      });
+      var forward = order.indexOf(targetId) > order.indexOf(cur);
+      var k = navIds.indexOf(targetId);
+      var edge = forward ? navs.length - 1 : 0;
+      if (k < 0 && navs.length && navIds[edge] !== cur) k = edge;
+      if (k >= 0) {
+        navs[k].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      } else {
+        syncingKey = true;
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: forward ? "ArrowRight" : "ArrowLeft", bubbles: true }));
+        syncingKey = false;
+      }
+      if (await waitUntil(function () { return !lb.isConnected || stashCurrentId(lb) !== cur; }, 3000)) stuck = 0;
+      else if (++stuck >= 3) return;
+      // Stash 는 장이 바뀐 화면을 그린 뒤에야 키 처리기를 새 장 기준으로 바꿔 단다 — 곧바로 누르면 같은 장으로 또 간다
+      await new Promise(function (r) { setTimeout(r, 50); });
+    }
+  }
+
+  // 세로 화면은 .Lightbox 바로 밑에 두고 자리만 그림 칸에 맞춘다 —
+  // 묶음을 바꿀 때 Stash 가 그림 칸을 통째로 새로 만들어도 세로 화면과 스크롤 위치가 남게
+  function placeScroll(lb, scrollEl) {
+    var d = lb.querySelector(".Lightbox-display");
+    if (!d) return;
+    var r = d.getBoundingClientRect();
+    var L = lb.getBoundingClientRect();
+    scrollEl.style.top = (r.top - L.top) + "px";
+    scrollEl.style.bottom = (L.bottom - r.bottom) + "px";
+  }
+
+  // 쪽 번호는 Stash 쪽수 칸 안에 따로 둔다 — 칸을 덮어쓰면 묶음·챕터 글과 Stash 의 숫자가 지워진다 (R19)
+  function showIndicator(lb, text) {
+    var box = lb.querySelector(".Lightbox-header-indicator");
+    if (!box) return;
+    var b = box.querySelector(".kmv-scroll-indicator");
+    if (!b) {
+      b = document.createElement("b");
+      b.className = "kmv-scroll-indicator";
+      box.appendChild(b);
+    }
+    b.textContent = text;
+  }
+
+  async function activateScrollMode(lb) {
+    await waitForDisplay(lb);
+    if (!lb.isConnected || lb.querySelector("#" + SCROLL_ID)) return;
 
     var m = window.location.pathname.match(/^\/galleries\/(\d+)/);
     if (!m) return;
 
     // 즉시 스크롤 모드 UI 구성 (carousel 플래시 방지)
-    display.style.position = "relative";
+    var imageId = stashCurrentId(lb);
     lb.classList.add("kmv-lb-scroll-active");
 
     var scrollEl = document.createElement("div");
     scrollEl.id = SCROLL_ID;
     scrollEl.className = "kmv-lb-scroll";
-    display.appendChild(scrollEl);
+    lb.appendChild(scrollEl);
+    placeScroll(lb, scrollEl);
 
     var loading = document.createElement("div");
     loading.className = "kmv-lb-scroll-end";
     loading.textContent = "이미지 로딩 중...";
     scrollEl.appendChild(loading);
-
-    // 외부에서 imageId가 주어지지 않은 경우(자동 활성화)엔 carousel에서 읽기
-    // carousel이 display:none이어도 img[src]는 DOM에 남아있으므로 정상 동작
-    if (!imageId) {
-      imageId = await waitForCarouselImageId(lb);
-    }
 
     try {
       var res = await fetch("/graphql", {
@@ -321,14 +395,16 @@
       var data = await res.json();
       var images =
         (data && data.data && data.data.findImages && data.data.findImages.images) || [];
+      var ids = images.map(function (img) { return img.id; });
+      var total = ids.length;
 
       loading.remove();
 
-      images.forEach(function (img, i) {
+      ids.forEach(function (id, i) {
         var row = document.createElement("div");
         row.className = "kmv-lb-scroll-row";
         var imgEl = document.createElement("img");
-        imgEl.src = "/image/" + img.id + "/image";
+        imgEl.src = "/image/" + id + "/image";
         imgEl.loading = "lazy";
         imgEl.alt = String(i + 1);
         row.appendChild(imgEl);
@@ -337,89 +413,73 @@
 
       var footer = document.createElement("div");
       footer.className = "kmv-lb-scroll-end";
-      footer.textContent = "끝 — 총 " + images.length + "장";
+      footer.textContent = "끝 — 총 " + total + "장";
       scrollEl.appendChild(footer);
 
       // imageId로 시작 위치 결정 (정렬 순서와 무관하게 동일 이미지 찾기)
-      var startIdx = 0;
-      if (imageId) {
-        var found = images.findIndex(function (img) { return img.id === imageId; });
-        if (found >= 0) startIdx = found;
+      var startIdx = Math.max(0, ids.indexOf(imageId));
+
+      function updateIndicator() {
+        var curIdx = Math.max(0, ids.indexOf(getScrollCurrentImageId(scrollEl)));
+        showIndicator(lb, (curIdx + 1) + " / " + total);
       }
 
-      // 스크롤 시 indicator 텍스트 직접 갱신
-      var total = images.length;
+      // 보던 장으로 Stash 를 옮긴다. 차례로 돌게 이어 붙인다 — 끌 때도 이걸 기다린다
+      var chain = Promise.resolve();
+      scrollEl.kmvSync = function () {
+        chain = chain.then(function () {
+          var target = getScrollCurrentImageId(scrollEl);
+          return target && moveStashTo(lb, target, ids);
+        }).catch(function (e) {
+          console.error("[kmv] 장 맞추기 오류:", e);
+        }).then(function () {
+          if (!scrollEl.isConnected) return;
+          placeScroll(lb, scrollEl);
+          updateIndicator();
+        });
+        return chain;
+      };
+
+      var syncTimer = null;
       scrollEl.addEventListener("scroll", function () {
-        var curId = getScrollCurrentImageId(scrollEl);
-        var curIdx = curId ? images.findIndex(function (img) { return img.id === curId; }) : 0;
-        if (curIdx < 0) curIdx = 0;
-        var indicator = lb.querySelector(".Lightbox-header-indicator");
-        if (indicator) indicator.textContent = (curIdx + 1) + " / " + total;
+        updateIndicator();
+        clearTimeout(syncTimer);
+        syncTimer = setTimeout(scrollEl.kmvSync, 400);
       });
 
       // 시작 위치로 스크롤
       var rows = scrollEl.querySelectorAll(".kmv-lb-scroll-row");
-
       if (startIdx > 0 && rows[startIdx]) {
         var targetRow = rows[startIdx];
-        var isUserScrolled = false;
+        var snapToTarget = function () { scrollEl.scrollTop = targetRow.offsetTop; };
 
-        // 사용자가 직접 스크롤하면 자동 snap 중단
-        scrollEl.addEventListener("scroll", function onUserScroll() {
-          isUserScrolled = true;
-          scrollEl.removeEventListener("scroll", onUserScroll);
-        }, { once: true });
-
-        // offsetTop 기반 scrollTop 설정 (layout 픽셀 단위 → scrollTop과 동일 좌표계)
-        function snapToTarget() {
-          scrollEl.scrollTop = targetRow.offsetTop;
-        }
-
-        // 타겟 이전 이미지가 로드되면 snap 재호출 (레이아웃 밀림 보정)
-        if (rows[startIdx - 1]) {
-          var prevImg = rows[startIdx - 1].querySelector("img");
-          if (prevImg && !prevImg.complete) {
-            prevImg.addEventListener("load", function () {
-              if (!isUserScrolled) snapToTarget();
-            }, { once: true });
-          }
-        }
+        // 사용자가 직접 움직이면 자동 맞춤 중단. scroll 이벤트로 알아보면 위 snap 자체가 걸려 첫 맞춤 뒤 바로 멈춘다
+        ["wheel", "touchstart", "mousedown"].forEach(function (ev) {
+          scrollEl.addEventListener(ev, function () { scrollEl.kmvUserMoved = true; }, { passive: true });
+        });
+        // 시작 장보다 앞 장이 불러와져 키가 커지면 다시 맞춘다 (load 는 버블되지 않아 capture)
+        scrollEl.addEventListener("load", function (e) {
+          if (scrollEl.kmvUserMoved || !e.target.alt) return;
+          if (Number(e.target.alt) - 1 < startIdx) snapToTarget();
+        }, true);
 
         snapToTarget();
       }
-      // 초기 indicator 갱신
-      var indicator = lb.querySelector(".Lightbox-header-indicator");
-      if (indicator) indicator.textContent = (startIdx + 1) + " / " + total;
+      showIndicator(lb, (startIdx + 1) + " / " + total);
     } catch (e) {
       loading.textContent = "오류: " + String(e);
       loading.style.color = "#f88";
     }
   }
 
-  function deactivateScrollMode(lb) {
+  async function deactivateScrollMode(lb) {
     var scrollEl = lb.querySelector("#" + SCROLL_ID);
-    var targetImageId = null;
-    if (scrollEl) {
-      targetImageId = getScrollCurrentImageId(scrollEl);
-      scrollEl.remove();
-    }
+    // 보던 장으로 Stash 를 옮겨 두고 끈다 (R18)
+    if (scrollEl && scrollEl.kmvSync) await scrollEl.kmvSync();
+    if (scrollEl) scrollEl.remove();
     lb.classList.remove("kmv-lb-scroll-active");
-    var display = lb.querySelector(".Lightbox-display");
-    if (display) display.style.position = "";
-
-    // 현재 보던 이미지 ID로 nav 썸네일 찾아서 클릭
-    if (targetImageId) {
-      setTimeout(function () {
-        var navImages = lb.querySelectorAll(".Lightbox-nav-image");
-        for (var i = 0; i < navImages.length; i++) {
-          var navImg = navImages[i].querySelector("img");
-          if (navImg && navImg.src.includes("/image/" + targetImageId + "/")) {
-            navImages[i].dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-            break;
-          }
-        }
-      }, 50);
-    }
+    var b = lb.querySelector(".kmv-scroll-indicator");
+    if (b) b.remove();
   }
 
   function setupLightboxScrollMode() {
@@ -514,9 +574,7 @@
         var currentLbEl = document.querySelector(".Lightbox");
         if (!currentLbEl) return;
         if (checked) {
-          // 체크박스 변경 시점의 현재 이미지 ID 캡처 (carousel이 아직 살아있는 시점)
-          var currentImageId = getLbCurrentImageId(currentLbEl);
-          activateScrollMode(currentLbEl, currentImageId);
+          activateScrollMode(currentLbEl);
         } else {
           deactivateScrollMode(currentLbEl);
         }
@@ -547,22 +605,49 @@
     // ── 키보드 단축키 (스크롤 모드 활성 시에만) ──────────────────────────
     // capture phase로 Stash 라이트박스 기본 핸들러(좌우 화살표 이미지 이동)보다 먼저 실행
 
+    window.addEventListener("resize", function () {
+      var scrollEl = document.getElementById(SCROLL_ID);
+      var lb = document.querySelector(".Lightbox");
+      if (scrollEl && lb) placeScroll(lb, scrollEl);
+    });
+
     document.addEventListener("keydown", function (e) {
       var scrollEl = document.getElementById(SCROLL_ID);
-      if (!scrollEl) return; // 스크롤 모드 비활성 → 무시
+      if (!scrollEl || syncingKey) return; // 스크롤 모드 비활성·장 맞추기 → 무시
+
+      var t = e.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) {
+        // 입력 칸의 키는 그 칸에 둔다 (R14). 좌우만 Stash 로 안 넘긴다 — 숨은 화면이 넘어가 쪽이 어긋난다
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.stopPropagation();
+        return;
+      }
 
       var amount;
       switch (e.key) {
+        case "ArrowLeft":
+        case "ArrowRight": {
+          // 숨은 한 장 보기 대신 세로 화면에서 이전·다음 장 맨 위로 (R14)
+          e.preventDefault(); e.stopPropagation();
+          scrollEl.kmvUserMoved = true;
+          var rows = scrollEl.querySelectorAll(".kmv-lb-scroll-row");
+          var cur = getScrollCurrentRow(scrollEl);
+          var idx = cur ? Array.prototype.indexOf.call(rows, cur) : 0;
+          var to = rows[idx + (e.key === "ArrowRight" ? 1 : -1)];
+          if (to) scrollEl.scrollTop = to.offsetTop;
+          return;
+        }
         case "ArrowDown": amount = 120; break;
         case "ArrowUp":   amount = -120; break;
         case "PageDown":  amount = scrollEl.clientHeight; break;
         case "PageUp":    amount = -scrollEl.clientHeight; break;
         case "Home":
           e.preventDefault(); e.stopPropagation();
+          scrollEl.kmvUserMoved = true;
           scrollEl.scrollTop = 0;
           return;
         case "End":
           e.preventDefault(); e.stopPropagation();
+          scrollEl.kmvUserMoved = true;
           scrollEl.scrollTop = scrollEl.scrollHeight;
           return;
         default: return;
@@ -570,6 +655,7 @@
 
       e.preventDefault();
       e.stopPropagation();
+      scrollEl.kmvUserMoved = true;
       // scrollBy smooth는 키 리피트 시 애니메이션이 덮어써져 느려짐 → 직접 누적
       scrollEl.scrollTop += amount;
     }, true); // true = capture phase

@@ -24,6 +24,10 @@ settings:
     displayName: Lightbox Scroll Mode
     description: Converts the lightbox into a vertical scroll view. All images are loaded and stacked vertically. Header/footer overlay remains visible.
     type: BOOLEAN
+  lightboxScrollImgMaxWidth:
+    displayName: Lightbox Scroll Image Max Width
+    description: "Maximum image width in pixels for the vertical scroll mode. 0 fills the screen width. Also settable from the lightbox options."
+    type: NUMBER
 
   autoScrapeOnCreate:
     displayName: Auto-scrape New Galleries

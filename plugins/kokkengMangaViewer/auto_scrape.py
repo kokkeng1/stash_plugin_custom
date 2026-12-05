@@ -5,7 +5,8 @@
 두 가지 모드로 동작한다.
 
   훅 모드 (Gallery.Create.Post)
-      스캔이 갤러리를 만들 때마다 한 건씩 처리한다.
+      스캔이 갤러리를 만들 때마다 그 갤러리 스크랩을 작업 큐에 넣고 바로 끝낸다
+      (args mode=gallery 로 다시 불림). 스캔은 기다리지 않는다.
       'Auto-scrape New Galleries' 토글이 켜져 있을 때만 동작한다.
 
   일괄 모드 (--bulk, Tasks 화면에서 실행)
@@ -345,12 +346,31 @@ def process(gallery, scraper_id, tag_map, studio_map, url=None):
 # ── 모드별 진입점 ─────────────────────────────────────
 
 def run_hook(ctx, cfg):
+    """스캔이 부르는 훅. 스크랩은 작업 큐에 넣고 바로 끝낸다.
+
+    Stash 는 훅이 끝날 때까지 스캔을 멈추고 기다린다(pkg/plugin/plugins.go
+    executePostHooks 의 waitForTask). 여기서 검색까지 하면 갤러리마다 스캔이
+    몇 초씩 선다. 작업 큐는 한 번에 하나씩 돌므로 스캔이 끝난 뒤 차례로 돈다.
+    """
     gid = ctx.get("id")
     if not gid:
         return {"output": "no gallery id"}
     if not cfg.get("autoScrapeOnCreate"):
         return {"output": "disabled"}
 
+    gql(
+        """mutation($id: ID!, $d: String, $a: Map) {
+             runPluginTask(plugin_id: $id, description: $d, args_map: $a)
+           }""",
+        {"id": PLUGIN_ID, "d": "Auto-scrape gallery %s" % gid,
+         "a": {"mode": "gallery", "gallery_id": str(gid)}},
+    )
+    return {"output": "queued"}
+
+
+def run_gallery(args, cfg):
+    """훅이 작업 큐에 넣은 갤러리 한 건을 검색해 스크랩한다."""
+    gid = args.get("gallery_id")
     gallery = get_gallery(gid)
     if not gallery:
         return {"output": "gallery not found"}
@@ -568,6 +588,8 @@ def main():
         result = run_tagstats(cfg)
     elif "--retag-missing" in sys.argv[1:] or args.get("mode") == "retag-missing":
         result = run_retag(cfg, missing_only=True)
+    elif args.get("mode") == "gallery":
+        result = run_gallery(args, cfg)
     elif args.get("mode") == "url":
         result = run_url(args)
     elif "--retag" in sys.argv[1:] or args.get("mode") == "retag":
