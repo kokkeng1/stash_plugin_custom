@@ -437,6 +437,7 @@
       var lb = document.querySelector(".Lightbox");
       if (lb && lb !== currentLb) {
         currentLb = lb;
+        onLightboxShown(lb);
         if (isLoading) return;
         isLoading = true;
         loadConfig().then(function (cfg) {
@@ -444,8 +445,9 @@
           // 콜백 시점의 currentLb를 사용 (로딩 중 lb가 교체됐을 경우 대응)
           if (cfg.lightboxScrollMode && currentLb) activateScrollMode(currentLb);
         });
-      } else if (!lb) {
+      } else if (!lb && currentLb) {
         currentLb = null;
+        onLightboxHidden();
       }
     });
 
@@ -573,10 +575,132 @@
     }, true); // true = capture phase
   }
 
+  // ── 화면 조작: 뒤로 가기로 닫기 + 클릭 영역 (spec R7~R11) ───────────────
+
+  var CSS_VIEWER_CONTROLS = `
+.kmv-zones {
+  position: absolute; top: 0; left: 0; right: 0; bottom: 0;
+  display: flex; pointer-events: none; z-index: 5;
+}
+.kmv-zones > div {
+  flex: 1; display: flex; align-items: center; justify-content: center;
+  color: #fff; font-size: 1.4rem; opacity: 0; transition: opacity 0.2s, background 0.2s;
+  text-shadow: 0 0 6px #000;
+}
+.kmv-zones[data-zone="prev"] > [data-z="prev"],
+.kmv-zones[data-zone="menu"] > [data-z="menu"],
+.kmv-zones[data-zone="next"] > [data-z="next"] {
+  opacity: 0.8; background: rgba(255, 255, 255, 0.06);
+}
+.kmv-lb-scroll-active .kmv-zones { display: none; }
+.kmv-ui-hidden .Lightbox-header,
+.kmv-ui-hidden .Lightbox-nav,
+.kmv-ui-hidden .Lightbox-footer { visibility: hidden; }
+.Lightbox-header button[title="Close Lightbox"] {
+  font-size: 1.3rem; padding: 0.3rem 1rem; margin-left: 0.5rem;
+  background: rgba(255, 255, 255, 0.15); border-radius: 0.4rem; color: #fff;
+}
+.Lightbox-header button[title="Close Lightbox"]:hover { background: rgba(220, 53, 69, 0.9); }
+.Lightbox-header button[title="Close Lightbox"]::after { content: " 닫기"; font-size: 1rem; }
+`;
+
+  // 영역 클릭을 받을 그림 칸. 버튼·링크·입력칸 위, 세로 스크롤 모드면 null
+  function zoneDisplay(e) {
+    var t = e.target;
+    if (!t || !t.closest) return null;
+    var display = t.closest(".Lightbox-display");
+    if (!display || t.closest("button, a, input, select, textarea, .popover")) return null;
+    var lb = display.closest(".Lightbox");
+    if (!lb || lb.classList.contains("kmv-lb-scroll-active")) return null;
+    return display;
+  }
+
+  function zoneAt(display, clientX) {
+    var r = display.getBoundingClientRect();
+    var f = (clientX - r.left) / r.width;
+    return f < 1 / 3 ? "prev" : f > 2 / 3 ? "next" : "menu";
+  }
+
+  function closeLightbox(lb) {
+    var btn = lb.querySelector('.Lightbox-header button[title="Close Lightbox"]');
+    if (btn) btn.click();
+    else document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  }
+
+  function isMarkerState() {
+    return !!(history.state && history.state.kmvLightbox);
+  }
+
+  // 뷰어가 나타나고 사라질 때 setupLightboxScrollMode 의 감시자가 부른다
+  function onLightboxShown(lb) {
+    if (!isMarkerState()) {
+      history.pushState(Object.assign({}, history.state, { kmvLightbox: true }), "", location.href);
+    }
+  }
+
+  function onLightboxHidden() {
+    // X·Esc 로 닫혔으면 넣은 기록을 되돌린다. 링크로 다른 페이지에 갔으면 state 가 바뀌어 있어 건너뜀
+    if (isMarkerState()) history.back();
+  }
+
+  function setupViewerControls() {
+    injectStyle("kmv-viewer-controls", CSS_VIEWER_CONTROLS);
+
+    window.addEventListener("popstate", function () {
+      var lb = document.querySelector(".Lightbox");
+      if (lb && !isMarkerState()) closeLightbox(lb);
+    });
+
+    var down = null;
+    window.addEventListener("mousedown", function (e) {
+      down = e.button === 0 && zoneDisplay(e) ? { x: e.clientX, y: e.clientY } : null;
+    }, true);
+
+    // Stash 는 그림 위 mouseup 으로 반쪽 넘김, 빈 곳 click 으로 닫기를 한다 — 둘 다 여기서 막고 영역으로 처리
+    window.addEventListener("mouseup", function (e) {
+      if (e.button === 0 && zoneDisplay(e)) e.stopPropagation();
+    }, true);
+
+    window.addEventListener("click", function (e) {
+      var display = zoneDisplay(e);
+      if (!display) return;
+      e.stopPropagation();
+      var start = down;
+      down = null;
+      if (!start || Math.abs(e.clientX - start.x) > 5 || Math.abs(e.clientY - start.y) > 5) return; // 끌기
+      var zone = zoneAt(display, e.clientX);
+      if (zone === "menu") {
+        display.closest(".Lightbox").classList.toggle("kmv-ui-hidden");
+      } else {
+        document.dispatchEvent(new KeyboardEvent("keydown", {
+          key: zone === "prev" ? "ArrowLeft" : "ArrowRight", bubbles: true,
+        }));
+      }
+    }, true);
+
+    // 영역 표시 막은 여기서 만든다 — Stash 가 쪽 묶음을 바꿀 때 그림 칸을 새로 만들어 미리 넣은 막이 사라진다
+    window.addEventListener("mousemove", function (e) {
+      var lb = document.querySelector(".Lightbox");
+      if (!lb) return;
+      var display = zoneDisplay(e);
+      var zones = (display || lb).querySelector(".kmv-zones");
+      if (display && !zones) {
+        zones = document.createElement("div");
+        zones.className = "kmv-zones";
+        zones.innerHTML = '<div data-z="prev">‹ 이전</div><div data-z="menu">메뉴</div><div data-z="next">다음 ›</div>';
+        display.appendChild(zones);
+      }
+      if (!zones) return;
+      if (display) zones.setAttribute("data-zone", zoneAt(display, e.clientX));
+      else zones.removeAttribute("data-zone");
+    });
+  }
+
   // ── Init ──────────────────────────────────────────────────────────────────
 
   applyConfig();
   setupGalleryRatioVisibility();
+  setupViewerControls();
   setupLightboxScrollMode();
   console.log("[kokkengMangaViewer] loaded");
 })();
