@@ -12,6 +12,13 @@
       아직 URL이 없는 갤러리를 모두 찾아 처리한다.
       토글과 무관하게 사용자가 실행한 것이므로 항상 동작한다.
 
+  주소 모드 (args mode=url, gallery_id, url — runPluginOperation 으로 부름)
+      주소를 아는 갤러리 하나를 그 주소로 바로 스크랩한다. 작가 신작 추적이 쓴다.
+
+연결 실패: 스크레이퍼가 사이트에 한 번도 닿지 못하면 오류로 끝나고(GraphQL 오류),
+여기서는 「후보 없음」과 나눠 'failed' 로 센다. 다시 받는 길은 그대로 남는다 —
+주소가 없으면 --bulk, 주소는 있는데 원문 칸(eh_tags)이 비면 --retag-missing.
+
 공통 원칙:
   - 비어있는 필드만 채운다. 기존 값은 덮어쓰지 않는다.
   - 태그/스튜디오는 이미 존재하는 것만 연결하고 새로 만들지 않는다.
@@ -141,6 +148,7 @@ def scrape_url(url):
     data = gql(
         """query($url: String!) {
              scrapeGalleryURL(url: $url) {
+               title date urls
                studio { name }
                tags { name }
              }
@@ -269,7 +277,11 @@ def process_tags(gallery, tag_map, studio_map):
         return "nothing"
 
     label = label_of(gallery)
-    scraped = scrape_url(urls[0])
+    try:
+        scraped = scrape_url(urls[0])
+    except RuntimeError as exc:
+        log("연결 실패 - 나중에 다시 (%s): %s" % (exc, label), "e")
+        return "failed"
     if not scraped:
         log("건너뜀 (스크레이핑 실패): %s" % label, "w")
         return "no_match"
@@ -288,12 +300,17 @@ def process_tags(gallery, tag_map, studio_map):
     return "updated"
 
 
-def process(gallery, scraper_id, tag_map, studio_map):
-    """갤러리 한 건 처리. 상태 문자열을 반환한다."""
+def process(gallery, scraper_id, tag_map, studio_map, url=None):
+    """갤러리 한 건 처리. 상태 문자열을 반환한다. url 이 있으면 검색 없이 그 주소로."""
     gid = gallery["id"]
     label = label_of(gallery)
 
-    scraped = scrape(gid, scraper_id)
+    try:
+        scraped = scrape_url(url) if url else scrape(gid, scraper_id)
+    except RuntimeError as exc:
+        # 스크레이퍼가 사이트에 못 닿으면 GraphQL 오류로 온다 — 「후보 없음」이 아니다
+        log("연결 실패 - 나중에 다시 (%s): %s" % (exc, label), "e")
+        return "failed"
     # 스크레이퍼가 빈 결과를 주면 GraphQL 은 전 필드가 null 인 객체를 돌려준다.
     # 그대로 두면 '변경없음'으로 집계되어 실패가 성공처럼 보인다.
     if scraped and not any(scraped.get(k) for k in ("title", "date", "urls")):
@@ -343,6 +360,15 @@ def run_hook(ctx, cfg):
     return {"output": process(gallery, scraper_id, tag_map, studio_map)}
 
 
+def run_url(args):
+    """주소를 아는 갤러리 하나를 그 주소로 스크랩한다 (토글과 무관 — 부른 쪽이 정한 일)."""
+    gallery = get_gallery(args.get("gallery_id"))
+    if not gallery:
+        return {"output": "gallery not found"}
+    tag_map, studio_map = load_name_maps()
+    return {"output": process(gallery, None, tag_map, studio_map, url=args.get("url"))}
+
+
 def arg_limit():
     """--limit N 옵션. 지정하지 않으면 0(제한 없음)."""
     argv = sys.argv[1:]
@@ -376,7 +402,7 @@ def run_bulk(cfg):
     log("대상 %d건 · 스크레이퍼 '%s' · 요청 간격 %.1f초" % (total, scraper_id, delay))
     tag_map, studio_map = load_name_maps()
 
-    counts = {"updated": 0, "no_match": 0, "nothing": 0, "error": 0}
+    counts = {"updated": 0, "no_match": 0, "failed": 0, "nothing": 0, "error": 0}
     for i, gallery in enumerate(galleries):
         try:
             counts[process(gallery, scraper_id, tag_map, studio_map)] += 1
@@ -387,19 +413,24 @@ def run_bulk(cfg):
         if i + 1 < total and delay > 0:
             time.sleep(delay)
 
-    log("완료 - 반영 %d · 후보없음 %d · 변경없음 %d · 오류 %d"
-        % (counts["updated"], counts["no_match"], counts["nothing"], counts["error"]))
+    log("완료 - 반영 %d · 후보없음 %d · 연결실패 %d · 변경없음 %d · 오류 %d"
+        % (counts["updated"], counts["no_match"], counts["failed"], counts["nothing"], counts["error"]))
     return {"output": counts}
 
 
-def run_retag(cfg):
-    """URL 이 있는 갤러리를 돌며 태그/스튜디오만 채운다."""
+def run_retag(cfg, missing_only=False):
+    """URL 이 있는 갤러리를 돌며 태그/스튜디오만 채운다.
+
+    missing_only 면 원문 칸(eh_tags)이 빈 것만 — 연결 실패로 못 받은 것을 다시 받는 길.
+    """
     try:
         delay = float(cfg.get("autoScrapeDelay") or DEFAULT_DELAY)
     except (TypeError, ValueError):
         delay = DEFAULT_DELAY
 
     galleries = find_scraped()
+    if missing_only:
+        galleries = [g for g in galleries if not (g.get("custom_fields") or {}).get("eh_tags")]
     limit = arg_limit()
     if limit > 0:
         galleries = galleries[:limit]
@@ -412,7 +443,7 @@ def run_retag(cfg):
     log("재태깅 대상 %d건 · 요청 간격 %.1f초" % (total, delay))
     tag_map, studio_map = load_name_maps()
 
-    counts = {"updated": 0, "no_match": 0, "nothing": 0, "error": 0}
+    counts = {"updated": 0, "no_match": 0, "failed": 0, "nothing": 0, "error": 0}
     for i, gallery in enumerate(galleries):
         try:
             counts[process_tags(gallery, tag_map, studio_map)] += 1
@@ -423,8 +454,8 @@ def run_retag(cfg):
         if i + 1 < total and delay > 0:
             time.sleep(delay)
 
-    log("재태깅 완료 - 반영 %d · 실패 %d · 변경없음 %d · 오류 %d"
-        % (counts["updated"], counts["no_match"], counts["nothing"], counts["error"]))
+    log("재태깅 완료 - 반영 %d · 실패 %d · 연결실패 %d · 변경없음 %d · 오류 %d"
+        % (counts["updated"], counts["no_match"], counts["failed"], counts["nothing"], counts["error"]))
     return {"output": counts}
 
 
@@ -535,6 +566,10 @@ def main():
         result = run_remap(cfg)
     elif "--tagstats" in sys.argv[1:] or args.get("mode") == "tagstats":
         result = run_tagstats(cfg)
+    elif "--retag-missing" in sys.argv[1:] or args.get("mode") == "retag-missing":
+        result = run_retag(cfg, missing_only=True)
+    elif args.get("mode") == "url":
+        result = run_url(args)
     elif "--retag" in sys.argv[1:] or args.get("mode") == "retag":
         result = run_retag(cfg)
     elif "--bulk" in sys.argv[1:] or args.get("mode") == "bulk":

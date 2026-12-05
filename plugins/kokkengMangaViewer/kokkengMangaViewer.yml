@@ -60,6 +60,13 @@ tasks:
       their Stash aliases; nothing is created.
     execArgs:
       - "--retag"
+  - name: Retag Galleries Missing Raw Tags
+    description: >-
+      Same as Retag Scraped Galleries, but only for galleries whose raw exhentai
+      tags (custom field eh_tags) are still empty - e.g. ones skipped by a
+      connection failure. Much faster than retagging everything.
+    execArgs:
+      - "--retag-missing"
   - name: Remap Tags From Stored
     description: >-
       Re-applies the raw exhentai tags kept in custom_fields using the current
