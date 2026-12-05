@@ -25,6 +25,57 @@ settings:
     description: Converts the lightbox into a vertical scroll view. All images are loaded and stacked vertically. Header/footer overlay remains visible.
     type: BOOLEAN
 
+  autoScrapeOnCreate:
+    displayName: Auto-scrape New Galleries
+    description: When a scan creates a new gallery, scrape its metadata automatically. Only empty fields are filled. Tags and studios are linked only if they already exist in Stash.
+    type: BOOLEAN
+  autoScrapeScraper:
+    displayName: Auto-scrape Scraper ID
+    description: "Scraper used for auto-scraping. Leave blank to use exhentai-search."
+    type: STRING
+  autoScrapeDelay:
+    displayName: Auto-scrape Delay (seconds)
+    description: "Seconds to wait between requests during the bulk task. Defaults to 2. Lower values risk rate limiting."
+    type: NUMBER
+
 ui:
   javascript:
     - main.js
+
+exec:
+  - python
+  - "{pluginDir}/auto_scrape.py"
+interface: raw
+errLog: info
+
+tasks:
+  - name: Scrape Missing Galleries
+    description: Scrapes every gallery that has no URL yet. Fills empty fields only.
+    execArgs:
+      - "--bulk"
+  - name: Retag Scraped Galleries
+    description: >-
+      Re-reads gallery pages for galleries that already have a URL and fills in
+      tags and studio only. Names are matched against existing tags including
+      their Stash aliases; nothing is created.
+    execArgs:
+      - "--retag"
+  - name: Remap Tags From Stored
+    description: >-
+      Re-applies the raw exhentai tags kept in custom_fields using the current
+      tag aliases. Runs entirely locally - no network access - so it is the
+      cheap way to pick up newly added aliases.
+    execArgs:
+      - "--remap"
+  - name: Report Unmapped Tags
+    description: >-
+      Counts the stored raw tags that have no local tag or alias, most frequent
+      first. Use it to decide which aliases are worth adding.
+    execArgs:
+      - "--tagstats"
+
+hooks:
+  - name: Auto-scrape new galleries
+    description: Scrapes metadata for a gallery right after a scan creates it.
+    triggeredBy:
+      - Gallery.Create.Post

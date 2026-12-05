@@ -116,7 +116,6 @@
   line-height: 0;
 }
 .kmv-lb-scroll-row img {
-  max-width: 100%;
   height: auto;
   display: block;
 }
@@ -197,6 +196,22 @@
     });
 
     observer.observe(document.body, { childList: true, subtree: true });
+  }
+
+  // 스크롤 모드 이미지 너비 CSS 동적 적용
+  // maxPx === 0 → width: 100% (화면 가득), maxPx > 0 → max-width: Xpx (중앙 정렬)
+  function applyScrollImgWidth(maxPx) {
+    var val = parseInt(maxPx, 10) || 0;
+    var css = val > 0
+      ? ".kmv-lb-scroll-row img { max-width: " + val + "px; width: 100%; height: auto; display: block; }"
+      : ".kmv-lb-scroll-row img { width: 100%; height: auto; display: block; }";
+    var el = document.getElementById("kmv-lb-scroll-img-width");
+    if (!el) {
+      el = document.createElement("style");
+      el.id = "kmv-lb-scroll-img-width";
+      document.head.appendChild(el);
+    }
+    el.textContent = css;
   }
 
   // ── Lightbox Scroll Mode ───────────────────────────────────────────────────
@@ -412,6 +427,9 @@
     var isLoading = false;
 
     injectStyle("kmv-lb-scroll-css", CSS_LB_SCROLL);
+    loadConfig().then(function (cfg) {
+      applyScrollImgWidth(cfg.lightboxScrollImgMaxWidth || 0);
+    });
 
     // ── Lightbox open 감지 → 스크롤 모드 자동 활성화 ─────────────────────
 
@@ -451,6 +469,7 @@
       if (content.querySelector("#" + OPT_CB_ID)) return;
 
       // 기존 Form.Group 스타일에 맞게 삽입
+      var OPT_MW_ID = "kmv-lb-opt-maxwidth";
       var group = document.createElement("div");
       group.className = "form-group";
       group.style.cssText = "margin-top:8px;border-top:1px solid #444;padding-top:8px;";
@@ -462,14 +481,25 @@
               '<label class="form-check-label" for="' + OPT_CB_ID + '">세로 스크롤 모드</label>' +
             '</div>' +
           '</div>' +
+        '</div>' +
+        '<div class="row mb-1">' +
+          '<div class="col">이미지 최대 너비 (px,<br>0 = 화면 가득)</div>' +
+          '<div class="col"><input type="number" class="text-input form-control form-control-sm" id="' + OPT_MW_ID + '" min="0" step="10"></div>' +
         '</div>';
 
-      var cb = group.querySelector("input");
+      var cb = group.querySelector("#" + OPT_CB_ID);
+      var mwInput = group.querySelector("#" + OPT_MW_ID);
 
-      // 현재 설정 반영
-      loadConfig().then(function (cfg) {
-        cb.checked = !!cfg.lightboxScrollMode;
-      });
+      // 캐시된 config로 즉시 반영 (딜레이 없음), 미캐시 시 fetch 후 재반영
+      var cached = pluginConfig || {};
+      cb.checked = !!cached.lightboxScrollMode;
+      mwInput.value = cached.lightboxScrollImgMaxWidth || 0;
+      if (!pluginConfig) {
+        loadConfig().then(function (cfg) {
+          cb.checked = !!cfg.lightboxScrollMode;
+          mwInput.value = cfg.lightboxScrollImgMaxWidth || 0;
+        });
+      }
 
       cb.addEventListener("change", async function () {
         var checked = cb.checked;
@@ -490,6 +520,14 @@
         }
       });
 
+      // 최대 너비 변경 시 즉시 CSS 적용 + 저장
+      mwInput.addEventListener("change", async function () {
+        var val = parseInt(mwInput.value, 10) || 0;
+        if (val < 0) { val = 0; mwInput.value = 0; }
+        applyScrollImgWidth(val);
+        await saveConfig({ lightboxScrollImgMaxWidth: val });
+      });
+
       content.appendChild(group);
     }
 
@@ -503,6 +541,36 @@
     });
 
     popoverObserver.observe(document.body, { childList: true, subtree: true });
+
+    // ── 키보드 단축키 (스크롤 모드 활성 시에만) ──────────────────────────
+    // capture phase로 Stash 라이트박스 기본 핸들러(좌우 화살표 이미지 이동)보다 먼저 실행
+
+    document.addEventListener("keydown", function (e) {
+      var scrollEl = document.getElementById(SCROLL_ID);
+      if (!scrollEl) return; // 스크롤 모드 비활성 → 무시
+
+      var amount;
+      switch (e.key) {
+        case "ArrowDown": amount = 120; break;
+        case "ArrowUp":   amount = -120; break;
+        case "PageDown":  amount = scrollEl.clientHeight; break;
+        case "PageUp":    amount = -scrollEl.clientHeight; break;
+        case "Home":
+          e.preventDefault(); e.stopPropagation();
+          scrollEl.scrollTop = 0;
+          return;
+        case "End":
+          e.preventDefault(); e.stopPropagation();
+          scrollEl.scrollTop = scrollEl.scrollHeight;
+          return;
+        default: return;
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+      // scrollBy smooth는 키 리피트 시 애니메이션이 덮어써져 느려짐 → 직접 누적
+      scrollEl.scrollTop += amount;
+    }, true); // true = capture phase
   }
 
   // ── Init ──────────────────────────────────────────────────────────────────
