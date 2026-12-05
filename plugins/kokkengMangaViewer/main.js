@@ -274,6 +274,28 @@
     return img ? idFromSrc(img.src) : null;
   }
 
+  // 갤러리 전체 장 id 를 경로순으로 (세로 모드·쪽 표시가 함께 쓴다). 실패하면 다음에 다시 받는다
+  var idsCache = {};
+  function galleryIds(gid) {
+    if (!idsCache[gid]) {
+      idsCache[gid] = fetch("/graphql", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query:
+            "{ findImages(" +
+            '  image_filter: { galleries: { value: ["' + gid + '"], modifier: INCLUDES } }' +
+            '  filter: { per_page: -1, sort: "path", direction: ASC }' +
+            ") { images { id } } }",
+        }),
+      }).then(function (res) { return res.json(); }).then(function (data) {
+        return data.data.findImages.images.map(function (img) { return img.id; });
+      });
+      idsCache[gid].catch(function () { delete idsCache[gid]; });
+    }
+    return idsCache[gid];
+  }
+
   // .Lightbox-display 가 나타날 때까지 기다린다. 갤러리 정보가 늦게 와도 켜지게 시간 제한은 두지 않는다 (R17)
   function waitForDisplay(lb) {
     return new Promise(function (resolve) {
@@ -381,21 +403,7 @@
     scrollEl.appendChild(loading);
 
     try {
-      var res = await fetch("/graphql", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          query:
-            "{ findImages(" +
-            '  image_filter: { galleries: { value: ["' + m[1] + '"], modifier: INCLUDES } }' +
-            '  filter: { per_page: -1, sort: "path", direction: ASC }' +
-            ") { images { id } } }",
-        }),
-      });
-      var data = await res.json();
-      var images =
-        (data && data.data && data.data.findImages && data.data.findImages.images) || [];
-      var ids = images.map(function (img) { return img.id; });
+      var ids = await galleryIds(m[1]);
       var total = ids.length;
 
       loading.remove();
@@ -443,6 +451,7 @@
       var syncTimer = null;
       scrollEl.addEventListener("scroll", function () {
         updateIndicator();
+        pagerUpdate(true);
         clearTimeout(syncTimer);
         syncTimer = setTimeout(scrollEl.kmvSync, 400);
       });
@@ -466,6 +475,7 @@
         snapToTarget();
       }
       showIndicator(lb, (startIdx + 1) + " / " + total);
+      pagerUpdate(true);
     } catch (e) {
       loading.textContent = "오류: " + String(e);
       loading.style.color = "#f88";
@@ -495,6 +505,7 @@
 
     var lbObserver = new MutationObserver(function () {
       var lb = document.querySelector(".Lightbox");
+      if (lb) pagerUpdate();
       if (lb && lb !== currentLb) {
         currentLb = lb;
         onLightboxShown(lb);
@@ -719,12 +730,15 @@
 
   // 뷰어가 나타나고 사라질 때 setupLightboxScrollMode 의 감시자가 부른다
   function onLightboxShown(lb) {
+    pagerOpen(lb);
     if (!isMarkerState()) {
       history.pushState(Object.assign({}, history.state, { kmvLightbox: true }), "", location.href);
     }
   }
 
   function onLightboxHidden() {
+    pager = null;
+    idsCache = {}; // 다음에 열 때 장 목록을 새로 받는다
     // X·Esc 로 닫혔으면 넣은 기록을 되돌린다. 링크로 다른 페이지에 갔으면 state 가 바뀌어 있어 건너뜀
     if (isMarkerState()) history.back();
   }
@@ -782,11 +796,255 @@
     });
   }
 
+  // ── 쪽 표시·쪽 고르기·끝 안내 (spec R20~R24) ──────────────────────────────
+
+  var CSS_PAGER = `
+.kmv-pg { position: absolute; left: 0; right: 0; bottom: 0; z-index: 10000; pointer-events: none; }
+.kmv-pg-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 14px; pointer-events: auto; cursor: pointer;
+  opacity: 0; transition: opacity 0.3s; }
+.kmv-pg-bar::before, .kmv-pg-fill { position: absolute; left: 0; bottom: 0; height: 3px; transition: height 0.15s; }
+.kmv-pg-bar::before { content: ""; right: 0; background: rgba(255, 255, 255, 0.2); }
+.kmv-pg-fill { background: rgba(255, 255, 255, 0.6); }
+.kmv-pg-bar:hover::before, .kmv-pg-bar:hover .kmv-pg-fill { height: 10px; }
+.kmv-pg-badge { position: absolute; right: 12px; bottom: 16px; padding: 2px 10px; border-radius: 999px;
+  background: rgba(0, 0, 0, 0.6); color: #fff; font-size: 0.85rem; opacity: 0; transition: opacity 0.3s; }
+.kmv-pg-show .kmv-pg-bar, .kmv-pg-show .kmv-pg-badge { opacity: 1; }
+.kmv-pg-tip { position: absolute; bottom: 18px; transform: translateX(-50%); display: none;
+  background: #000; border: 1px solid #666; border-radius: 4px; padding: 2px; text-align: center; color: #fff; font-size: 0.8rem; }
+.kmv-pg-tip img { display: block; height: 160px; max-width: 200px; object-fit: contain; }
+.kmv-pg-strip { position: absolute; left: 0; right: 0; bottom: 14px; display: none; gap: 4px; padding: 6px;
+  overflow-x: auto; background: rgba(0, 0, 0, 0.85); pointer-events: auto; }
+.kmv-pg-strip-open .kmv-pg-strip { display: flex; }
+.kmv-pg-strip > div { flex: 0 0 auto; width: 90px; height: 128px; cursor: pointer; position: relative;
+  border: 2px solid transparent; color: #fff; font-size: 0.75rem; }
+.kmv-pg-strip > div.kmv-pg-cur { border-color: #fff; }
+.kmv-pg-strip img { width: 100%; height: 100%; object-fit: cover; display: block; background: #222; }
+.kmv-pg-strip span { position: absolute; left: 2px; bottom: 2px; background: rgba(0, 0, 0, 0.7); padding: 0 4px; border-radius: 3px; }
+.kmv-pg-end { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 10001;
+  background: rgba(0, 0, 0, 0.8); color: #fff; padding: 12px 24px; border-radius: 8px; font-size: 1.1rem; pointer-events: none; }
+`;
+
+  var pager = null; // { lb, ids, el, cur, timer, chain }
+
+  function thumbUrl(id) { return "/image/" + id + "/thumbnail"; }
+
+  function scrollActive(lb) {
+    var s = lb.querySelector("#" + SCROLL_ID);
+    return s && s.querySelector(".kmv-lb-scroll-row") ? s : null;
+  }
+
+  // 갤러리 페이지에서 경로순(Stash 기본)으로 연 뷰어만 (R20) — 다른 순서면 쪽 번호가 Stash 넘김과 어긋난다
+  function pagerGalleryId() {
+    var m = location.pathname.match(/^\/galleries\/(\d+)/);
+    var q = new URLSearchParams(location.search);
+    var sort = q.get("sortby");
+    // 검색어(q)·필터(c)로 걸러 연 뷰어도 뺀다 — 장 수가 갤러리 전체와 다르다
+    if (!m || (sort && sort !== "path") || q.get("sortdir") === "desc" || q.get("q") || q.get("c")) return null;
+    return m[1];
+  }
+
+  function pagerOpen(lb) {
+    var gid = pagerGalleryId();
+    if (!gid) return;
+    var p = { lb: lb, ids: null, el: null, cur: -1, timer: null, chain: Promise.resolve(), panY: false };
+    pager = p;
+    // 휠 모드 — 「세로 이동」일 때만 휠로 장이 넘어간다(확대 모드는 휠이 확대). 옵션에서 바꿀 수 있어 열 때마다 읽는다
+    fetch("/graphql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: "{ configuration { interface { imageLightbox { scrollMode } } } }" }),
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      p.panY = d.data.configuration.interface.imageLightbox.scrollMode === "PAN_Y";
+    }).catch(function () {});
+    galleryIds(gid).then(function (ids) {
+      if (pager !== p || !lb.isConnected || ids.length < 2) return;
+      p.ids = ids;
+      buildPager(p);
+      pagerUpdate(true);
+    }).catch(function (e) { console.error("[kmv] 쪽 목록 오류:", e); });
+  }
+
+  function buildPager(p) {
+    var el = document.createElement("div");
+    el.className = "kmv-pg";
+    el.innerHTML = '<div class="kmv-pg-strip"></div><div class="kmv-pg-tip"><img><div></div></div>' +
+      '<div class="kmv-pg-bar"><div class="kmv-pg-fill"></div></div><div class="kmv-pg-badge"></div>';
+    p.lb.appendChild(el);
+    p.el = el;
+    var bar = el.querySelector(".kmv-pg-bar");
+    var tip = el.querySelector(".kmv-pg-tip");
+    function at(e) {
+      var r = bar.getBoundingClientRect();
+      return Math.min(p.ids.length - 1, Math.max(0, Math.floor((e.clientX - r.left) / r.width * p.ids.length)));
+    }
+    // 막대 미리보기와 누르기 (R22)
+    bar.addEventListener("mousemove", function (e) {
+      var k = at(e);
+      tip.style.display = "block";
+      tip.style.left = Math.min(Math.max(e.clientX, 110), innerWidth - 110) + "px";
+      var img = tip.querySelector("img");
+      var src = thumbUrl(p.ids[k]);
+      if (img.getAttribute("src") !== src) img.src = src;
+      tip.lastChild.textContent = (k + 1) + " / " + p.ids.length;
+    });
+    bar.addEventListener("mouseleave", function () { tip.style.display = "none"; });
+    bar.addEventListener("click", function (e) { pagerJump(at(e)); });
+  }
+
+  // 쪽 목록 줄 (R23) — 처음 열 때 만든다. 썸네일은 loading=lazy 로 줄에서 보일 때 불러온다
+  function toggleStrip() {
+    var p = pager;
+    if (!p || !p.el) return;
+    var strip = p.el.querySelector(".kmv-pg-strip");
+    if (!strip.firstChild) {
+      p.ids.forEach(function (id, i) {
+        var d = document.createElement("div");
+        d.innerHTML = '<img loading="lazy" alt=""><span>' + (i + 1) + "</span>";
+        d.firstChild.src = thumbUrl(id);
+        d.addEventListener("click", function () {
+          p.el.classList.remove("kmv-pg-strip-open");
+          pagerJump(i);
+        });
+        strip.appendChild(d);
+      });
+      if (strip.children[p.cur]) strip.children[p.cur].classList.add("kmv-pg-cur");
+    }
+    var open = p.el.classList.toggle("kmv-pg-strip-open");
+    if (open) {
+      var cur = strip.children[Math.max(0, p.cur)];
+      strip.scrollLeft = cur.offsetLeft - (strip.clientWidth - cur.offsetWidth) / 2;
+    }
+    pagerFlash();
+  }
+
+  function pagerJump(k) {
+    var p = pager;
+    var s = scrollActive(p.lb);
+    if (s) {
+      s.kmvUserMoved = true;
+      var row = s.querySelectorAll(".kmv-lb-scroll-row")[k];
+      if (row) s.scrollTop = row.offsetTop;
+      return;
+    }
+    // 다른 묶음이면 R18 과 같은 길로 묶음을 차례로 부른다. 여러 번 누르면 차례로
+    p.chain = p.chain.then(function () { return moveStashTo(p.lb, p.ids[k], p.ids); })
+      .catch(function (e) { console.error("[kmv] 쪽 이동 오류:", e); });
+  }
+
+  // 지금 장 — 세로 모드면 보이는 장, 아니면 Stash 의 지금 장
+  function pagerIndex(p, fromScroll) {
+    var s = scrollActive(p.lb);
+    if (s && !fromScroll) return p.cur; // 세로 모드는 scroll 이벤트에서만 다시 잰다(모든 장 위치를 재서 무겁다)
+    return p.ids.indexOf(s ? getScrollCurrentImageId(s) : stashCurrentId(p.lb));
+  }
+
+  function pagerUpdate(fromScroll) {
+    var p = pager;
+    if (!p || !p.el || !p.lb.isConnected) return;
+    // 쪽 목록 버튼 — Stash 가 위 막대를 다시 그리면 사라질 수 있어 매번 확인
+    var right = p.lb.querySelector(".Lightbox-header-right");
+    if (right && !right.querySelector(".kmv-pg-btn")) {
+      var btn = document.createElement("button");
+      btn.className = "btn btn-link kmv-pg-btn";
+      btn.title = "쪽 목록";
+      btn.textContent = "쪽 목록";
+      btn.addEventListener("click", toggleStrip);
+      right.insertBefore(btn, right.firstChild);
+    }
+    var idx = pagerIndex(p, fromScroll);
+    if (idx < 0 || idx === p.cur) return;
+    p.cur = idx;
+    var n = p.ids.length;
+    p.el.querySelector(".kmv-pg-fill").style.width = ((idx + 1) / n * 100) + "%";
+    p.el.querySelector(".kmv-pg-badge").textContent = (idx + 1) + " / " + n;
+    var strip = p.el.querySelector(".kmv-pg-strip");
+    var old = strip.querySelector(".kmv-pg-cur");
+    if (old) old.classList.remove("kmv-pg-cur");
+    if (strip.children[idx]) strip.children[idx].classList.add("kmv-pg-cur");
+    pagerFlash();
+  }
+
+  var mouseY = 0;
+  // 1.5초 보였다 사라진다. 쪽 목록·옵션 창이 열려 있거나 마우스가 아래 100px 안이면 계속 (R21)
+  function pagerFlash() {
+    var p = pager;
+    if (!p || !p.el) return;
+    p.el.classList.add("kmv-pg-show");
+    clearTimeout(p.timer);
+    p.timer = setTimeout(function hide() {
+      var keep = p.el.classList.contains("kmv-pg-strip-open") || p.lb.querySelector(".popover") ||
+        mouseY > innerHeight - 100;
+      if (keep) p.timer = setTimeout(hide, 500);
+      else p.el.classList.remove("kmv-pg-show");
+    }, 1500);
+  }
+
+  // 한 장씩 보기에서 마지막 장인가 — 다음으로 가면 Stash 는 첫 장으로 돈다 (R24)
+  function atLastPage() {
+    var p = pager;
+    if (!p || !p.ids || !p.lb.isConnected || syncingKey || scrollActive(p.lb)) return false;
+    return stashCurrentId(p.lb) === p.ids[p.ids.length - 1];
+  }
+
+  function showEnd() {
+    var p = pager;
+    var box = p.lb.querySelector(".kmv-pg-end");
+    if (!box) {
+      box = document.createElement("div");
+      box.className = "kmv-pg-end";
+      p.lb.appendChild(box);
+    }
+    box.textContent = "마지막 장이에요 — 총 " + p.ids.length + "장";
+    clearTimeout(box.kmvTimer);
+    box.kmvTimer = setTimeout(function () { box.remove(); }, 2000);
+    pagerFlash();
+  }
+
+  function setupPager() {
+    injectStyle("kmv-pager", CSS_PAGER);
+
+    window.addEventListener("mousemove", function (e) {
+      mouseY = e.clientY;
+      if (pager && pager.lb.isConnected) pagerFlash();
+    }, true);
+
+    // 오른쪽 키·오른쪽 1/3 클릭(키로 보낸다). 클릭 영역이 document 에 직접 보내는 키도 잡게 stopImmediatePropagation
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "ArrowRight" || !atLastPage()) return;
+      var t = e.target;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      showEnd();
+    }, true);
+
+    // 그림 칸 오른쪽 넘김 버튼
+    window.addEventListener("click", function (e) {
+      var b = e.target.closest && e.target.closest(".Lightbox-display > .Lightbox-navbutton");
+      if (!b || b !== b.parentNode.querySelector(".Lightbox-navbutton:last-of-type") || !atLastPage()) return;
+      e.stopPropagation();
+      showEnd();
+    }, true);
+
+    // 그림 바닥에서 휠 아래 — 바닥이 보일 때만 막는다(긴 그림은 아래로 내려 읽어야 한다)
+    window.addEventListener("wheel", function (e) {
+      // Shift 는 Stash 에서 두 모드를 뒤바꾼다
+      if (e.deltaY <= 0 || !atLastPage() || pager.panY === e.shiftKey || !e.target.closest || !e.target.closest(".Lightbox-display")) return;
+      var d = pager.lb.querySelector(".Lightbox-display").getBoundingClientRect();
+      var img = Array.prototype.find.call(pager.lb.querySelectorAll(".Lightbox-carousel picture img, .Lightbox-carousel video"),
+        function (i) { var r = i.getBoundingClientRect(); return r.width && r.left < innerWidth / 2 && r.right > innerWidth / 2; });
+      if (img && img.getBoundingClientRect().bottom > d.bottom + 2) return;
+      e.stopPropagation();
+      showEnd();
+    }, true);
+  }
+
   // ── Init ──────────────────────────────────────────────────────────────────
 
   applyConfig();
   setupGalleryRatioVisibility();
   setupViewerControls();
   setupLightboxScrollMode();
+  setupPager();
   console.log("[kokkengMangaViewer] loaded");
 })();
