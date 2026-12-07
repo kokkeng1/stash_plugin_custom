@@ -28,6 +28,14 @@
   2. Stash DB(`stash-go.sqlite`)에 직접 붙어 영상-파일 연결(`scenes_files`)만 지운다 — 영상 기록과 파일 정보(`files` 등)는 남는다
 - **R6** DB 유지 모드에서는 작업 결과를 기다리지 않고 화면에 바로 「성공」을 돌려준다
 
+### 갤러리 지우기·되살리기 (2026-12-07, 메이드 Stash 도구가 쓴다 — VoiceClaude spec 12)
+
+- **R10** 「갤러리 휴지통」(`mode: soft_delete_gallery`, `gallery_id`) — 갤러리의 zip(또는 폴더)을 휴지통 폴더로 옮기고 갤러리-파일 연결(`galleries_files`, 폴더 갤러리는 `galleries.folder_id`)만 끊는다. 제목·별점·태그 같은 갤러리 기록은 남는다. 휴지통 폴더가 없으면 하지 않는다(되살릴 길이 없어서). 못 옮긴 파일은 연결을 남긴다. 폴더 갤러리는 그 폴더 안에 다른 갤러리가 있으면 하지 않는다(폴더째 옮기면 같이 사라져서) | `tests/test_softDelete.py`
+- **R11** 휴지통으로 옮길 때마다(영상 R5 포함) 장부 `softDelete-trash.jsonl`(Stash 폴더)에 한 줄 — 종류·번호·파일 번호·대표 여부·원래 자리·휴지통 자리. 옮긴 바로 뒤, DB 를 고치기 전에 쓴다 — DB 가 잠겨 실패해도 되살릴 길이 남게. 쓰다 끊긴 줄은 읽을 때 건너뛴다 | `tests/test_softDelete.py`
+- **R12** 「되살리기」(`mode: restore`, `kind` scene·gallery, `id`) — 장부에서 그 항목을 찾아 파일을 원래 자리로 옮기고 끊었던 연결을 다시 잇는다. 원래 자리와 휴지통 둘 다에 있으면 옮기지 않는다. 원래 자리에만 있으면(지난 되살리기가 연결 전에 멈춤) 연결만 잇는다. 그 영상·갤러리가 Stash 에서 아예 지워졌으면 하지 않는다. 그 항목에 대표 파일이 없을 때만 대표로 잇는다. 되살린 것은 장부에 `{"restored": key}` 로 남겨 두 번 되살리지 않는다 | `tests/test_softDelete.py`
+  - 파일만 원래 자리에 돌려놓고 스캔하면 다시 이어지지 않는다 — Stash 스캔은 파일 번호로도 지문으로도 연결 표(`scenes_files`·`galleries_files`)를 거쳐 옛 항목을 찾는데 그 연결이 끊겨 있어, 새 빈 항목을 만든다(`stash-source` `pkg/scene/scan.go` `Handle`, `pkg/sqlite/scene.go` `FindByFingerprints`). 그래서 연결은 이 작업이 잇는다
+- **R13** Stash 정리(Clean)가 그사이 파일 기록을 지웠으면 파일만 돌려놓고 「스캔이 필요해요」를 오류로 알린다 | `tests/test_softDelete.py`
+
 ### 기록 파일
 
 - **R7** `softDelete-deletions.jsonl` 은 플러그인 폴더 밖(Stash 폴더)에 둔다 — 플러그인을 다시 깔아도 남게. 한 줄 = `{time, scene_id, title, rating100, paths, oshash, reflect, mode, delete_file}`
@@ -42,5 +50,6 @@
 - DB 유지 모드에서 「파일 삭제」를 안 고르고 지우면 아무것도 안 하고 성공만 돌려준다 — 새로고침하면 영상이 그대로 있다. 의도한 동작인가 (R6)
 - Stash 가 도는 중에 DB 파일에 직접 쓴다(R5) — 잠김 10초 기다림 뒤 실패하면 파일은 지워졌는데 연결은 남는다. GraphQL 로 바꿀 길이 있는지
 - 작업이 작업 큐에서 나중에 돌아, 파일 삭제가 실패해도 화면은 모른다(R6)
-- 갤러리·이미지 삭제에도 같은 칸이 필요한가
+- 갤러리 삭제 창에도 같은 칸이 필요한가 — 지금 갤러리 휴지통(R10)은 작업으로만 부른다. 낱장 이미지는 아직 없음
+- 메이드가 지웠다 되살린 영상은 삭제 기록(R7)에 「싫어함」으로 남는다 — 추천기가 되살림을 알게 할지
 - 폴더 이름 `SoftDelete` 와 id `softDelete` 가 대소문자만 다르다 — 윈도에서는 같지만 다른 OS 설치에선 갈린다
