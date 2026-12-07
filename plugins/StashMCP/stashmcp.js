@@ -7,13 +7,19 @@
   var TICK = 1000, HEARTBEAT = 5000;
   var last = "", lastAt = 0, failUntil = 0;
 
-  // 갤러리 라이트박스의 「3 / 20」 — 만화 뷰어 세로 모드는 자기 표시(.kmv-scroll-indicator)를 덧붙인다
+  // 갤러리 전체 기준 쪽. Stash 표시 「3 / 30」은 갤러리 화면 한 페이지(주소 p·perPage, 기본 40장) 묶음 안 번호라
+  // (p-1)*perPage 를 더한다 — 전체 장 수는 몰라 total 을 안 보내고 프로그램이 갤러리 장 수를 쓴다.
+  // 만화 뷰어 세로 모드의 자기 표시(.kmv-scroll-indicator)는 이미 전체 기준「n / 전체」
   function lightboxPage() {
     var box = document.querySelector(".Lightbox .Lightbox-header-indicator");
     if (!box) return null;
-    var el = box.querySelector(".kmv-scroll-indicator") || box;
-    var m = (el.textContent || "").match(/(\d+)\s*\/\s*(\d+)/);
-    return m ? { page: +m[1], total: +m[2] } : null;
+    var kmv = box.querySelector(".kmv-scroll-indicator");
+    var el = kmv || box.querySelector("b");   // 앞 span 의 「Page 1 / 2」(묶음 수)를 잡지 않게 숫자 칸만
+    var m = el && (el.textContent || "").match(/(\d+)\s*\/\s*(\d+)/);
+    if (kmv) return m ? { page: +m[1], total: +m[2] } : null;
+    var q = new URLSearchParams(location.search);
+    var per = +q.get("perPage") || 40, p = +q.get("p") || 1;
+    return { page: (p - 1) * per + (m ? +m[1] : 1) };   // 한 장뿐인 묶음은 Stash 가 숫자 칸을 안 그린다
   }
 
   function now() {
@@ -43,11 +49,22 @@
     window.dispatchEvent(new PopStateEvent("popstate", { state: {} }));
   }
 
-  function press(by) {  // 라이트박스는 document 의 ← → 키로 쪽을 넘긴다 — 상태가 바뀔 틈을 두고 한 번씩
-    var n = Math.min(Math.abs(Math.round(by)), 300), key = by > 0 ? "ArrowRight" : "ArrowLeft";
-    for (var i = 0; i < n; i++) {
-      setTimeout(function () { document.dispatchEvent(new KeyboardEvent("keydown", { key: key, bubbles: true })); }, i * 80);
-    }
+  // 라이트박스는 document 의 ← → 키로 쪽을 넘긴다. 묶음을 불러오는 동안 Stash 가 키를 버리므로
+  // 한 번 누를 때마다 쪽을 다시 읽어 남은 만큼만 — 끝 장(만화 뷰어는 안 넘어감)이나 범위 밖이면 4초 안 움직일 때 멈춘다.
+  // 새 명령이 오면 하던 이동은 그만둔다 — 두 이동이 서로 반대로 누르지 않게
+  var moving = 0;
+  function goPage(target) {
+    var pg = lightboxPage();
+    if (!pg) return;
+    var me = ++moving, left = Math.min(Math.abs(target - pg.page), 300) * 2 + 50, last = null, same = 0;
+    (function step() {
+      var pg = lightboxPage();
+      if (me !== moving || !pg || pg.page === target) return;
+      same = pg.page === last ? same + 1 : 0; last = pg.page;
+      if (same > 50 || --left < 0) { console.warn("[스태쉬mcp] 쪽 이동 멈춤", target, pg.page); return; }
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: pg.page < target ? "ArrowRight" : "ArrowLeft", bubbles: true }));
+      setTimeout(step, 80);
+    })();
   }
 
   function run(c) {
@@ -57,8 +74,8 @@
     else if (c.do === "pause" && v) v.pause();
     else if (c.do === "seek" && v) v.currentTime = c.to;
     else if (c.do === "skip" && v) v.currentTime = Math.max(0, v.currentTime + c.by);
-    else if (c.do === "page" && pg) press(c.to - pg.page);
-    else if (c.do === "flip" && pg) press(c.by);
+    else if (c.do === "page" && pg) goPage(Math.max(1, Math.round(c.to)));
+    else if (c.do === "flip" && pg) goPage(Math.max(1, pg.page + Math.round(c.by)));
     last = "";            // 바뀐 화면을 바로 알린다
   }
 
