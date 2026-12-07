@@ -80,7 +80,10 @@
 }
 .Lightbox-navbutton:hover,
 .Lightbox-header:hover,
-.Lightbox-footer:hover { opacity: 1; }
+.Lightbox-footer:hover,
+.kmv-ui-active .Lightbox-navbutton,
+.kmv-ui-active .Lightbox-header,
+.kmv-ui-active .Lightbox-footer { opacity: 1; }
 `;
 
   const CSS_DARK_BACKGROUND = `
@@ -684,14 +687,15 @@
   color: #fff; font-size: 1.4rem; opacity: 0; transition: opacity 0.2s, background 0.2s;
   text-shadow: 0 0 6px #000;
 }
-.kmv-zones[data-zone="prev"] > [data-z="prev"],
-.kmv-zones[data-zone="menu"] > [data-z="menu"],
-.kmv-zones[data-zone="next"] > [data-z="next"] {
+.kmv-ui-active .kmv-zones[data-zone="prev"] > [data-z="prev"],
+.kmv-ui-active .kmv-zones[data-zone="menu"] > [data-z="menu"],
+.kmv-ui-active .kmv-zones[data-zone="next"] > [data-z="next"] {
   opacity: 0.8; background: rgba(255, 255, 255, 0.06);
 }
 .kmv-lb-scroll-active .kmv-zones { display: none; }
 .kmv-ui-hidden .Lightbox-header,
 .kmv-ui-hidden .Lightbox-nav,
+.kmv-ui-hidden .Lightbox-navbutton,
 .kmv-ui-hidden .Lightbox-footer { visibility: hidden; }
 .Lightbox-header button[title="Close Lightbox"] {
   font-size: 1.3rem; padding: 0.3rem 1rem; margin-left: 0.5rem;
@@ -779,10 +783,23 @@
     }, true);
 
     // 영역 표시 막은 여기서 만든다 — Stash 가 쪽 묶음을 바꿀 때 그림 칸을 새로 만들어 미리 넣은 막이 사라진다
+    var uiTimer = null, uiAnchor = null, lastZone = null;
     window.addEventListener("mousemove", function (e) {
       var lb = document.querySelector(".Lightbox");
       if (!lb) return;
       var display = zoneDisplay(e);
+      var zone = display ? zoneAt(display, e.clientX) : null;
+      // Simple Lightbox 로 숨긴 막대를 움직일 때 보인다 — 맨 위 hover 는 파이어폭스 전체화면 주소창과 겹친다 (R10).
+      // 숨어 있을 땐 꼼지락은 무시하고, 멈춘 자리에서 40px 넘게 움직이거나 다른 칸에 들어올 때만 띄운다
+      var active = lb.classList.contains("kmv-ui-active");
+      var far = !uiAnchor || Math.abs(e.clientX - uiAnchor.x) + Math.abs(e.clientY - uiAnchor.y) > 40;
+      if (active || far || zone !== lastZone) {
+        uiAnchor = { x: e.clientX, y: e.clientY };
+        lb.classList.add("kmv-ui-active");
+        clearTimeout(uiTimer);
+        uiTimer = setTimeout(function () { lb.classList.remove("kmv-ui-active"); }, 2000);
+      }
+      lastZone = zone;
       var zones = (display || lb).querySelector(".kmv-zones");
       if (display && !zones) {
         zones = document.createElement("div");
@@ -791,7 +808,7 @@
         display.appendChild(zones);
       }
       if (!zones) return;
-      if (display) zones.setAttribute("data-zone", zoneAt(display, e.clientX));
+      if (display) zones.setAttribute("data-zone", zone);
       else zones.removeAttribute("data-zone");
     });
   }
