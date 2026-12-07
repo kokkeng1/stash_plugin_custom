@@ -1,0 +1,180 @@
+"""스태쉬mcp 도구 서버(plugins/StashMCP/stash_mcp.py) — 「이거」 풀기·쓰기·장부·취소·이름 찾기·못 했어요 (spec 06 R5~R12).
+
+가짜는 밖과 닿는 끝 둘만 — Stash GraphQL(`gql`)과 메이드 프로그램 다리(`bridge`).
+돌리기: uv run --no-project --with pytest --with mcp python -m pytest -q -p no:cacheprovider tests/
+"""
+import asyncio
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+os.environ["STASH_URL"] = "http://127.0.0.1:1"      # 띄울 때 태그 목록 읽기가 진짜 Stash 에 닿지 않게(곧바로 거절됨)
+os.environ["MAID_BRIDGE"] = "http://127.0.0.1:1"
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "plugins" / "StashMCP"))
+import stash_mcp as sm  # noqa: E402
+
+TAGS = {"거유": "492", "사정": "4", "자위": "7"}
+
+
+class FakeStash:
+    """영상 5 하나(파일 하나)와 태그·출연자 — 받은 쓰기를 적는다."""
+    def __init__(self):
+        self.scene = {"id": "5", "title": "가", "rating100": None, "o_counter": 0, "play_count": 1, "tags": [],
+                      "performers": [], "files": [{"path": "D:/v/a.mp4"}], "scene_markers": []}
+        self.plugin_calls, self.markers = [], []
+
+    def __call__(self, query, variables=None):
+        v = variables or {}
+        if "findScene(" in query:
+            return {"findScene": dict(self.scene) if v["id"] == "5" else None}
+        if "sceneUpdate" in query:
+            i = v["i"]
+            if "rating100" in i:
+                self.scene["rating100"] = i["rating100"]
+            if "tag_ids" in i:
+                names = {b: a for a, b in TAGS.items()}
+                self.scene["tags"] = [{"id": t, "name": names[t]} for t in i["tag_ids"]]
+            return {"sceneUpdate": {"id": i["id"]}}
+        if "sceneAddO" in query:
+            self.scene["o_counter"] += 1
+            return {"sceneAddO": {"count": self.scene["o_counter"]}}
+        if "sceneDeleteO" in query:
+            self.scene["o_counter"] -= 1
+            return {"sceneDeleteO": {"count": self.scene["o_counter"]}}
+        if "sceneMarkerCreate" in query:
+            self.markers.append(v["i"])
+            return {"sceneMarkerCreate": {"id": "m1"}}
+        if "sceneMarkerDestroy" in query:
+            self.markers.pop()
+            return {"sceneMarkerDestroy": True}
+        if "runPluginOperation" in query:
+            self.plugin_calls.append(v["a"])
+            return {"runPluginOperation": {"deleted": v["a"].get("file_paths", []), "errors": []}}
+        if "findPerformers" in query:
+            return {"findPerformers": {"performers": [
+                {"id": "1", "name": "Kanna Seto", "alias_list": ["Seto Kanna", "瀬戸環奈"]},
+                {"id": "2", "name": "Mina Seto", "alias_list": []}]}}
+        raise AssertionError(query)
+
+
+@pytest.fixture
+def stash(monkeypatch, tmp_path):
+    fake = FakeStash()
+    monkeypatch.setattr(sm, "gql", fake)
+    monkeypatch.setattr(sm, "TAGS", TAGS)
+    monkeypatch.setattr(sm, "LEDGER", tmp_path / "ledger.jsonl")
+    fake.now = {"kind": "scene", "id": "5", "pos": 75.4, "paused": False}
+    fake.orders = []
+
+    def bridge(path, body=None):
+        if path == "/stash/state":
+            return {"now": fake.now}
+        fake.orders.append(body)
+        return None
+    monkeypatch.setattr(sm, "bridge", bridge)
+    return fake
+
+
+def test_all_tools_are_on_one_server():
+    names = {t.name for t in asyncio.run(sm.mcp.list_tools())}
+    assert names == {"info", "find", "open_item", "open_search", "player", "set_rating", "edit_tags", "add_marker",
+                     "add_o", "delete", "restore", "undo"}
+
+
+def test_rating_this_then_undo(stash):
+    assert "별점 없음 → 별 4개" in sm.set_rating(4)          # id 없이 — 지금 화면의 영상 (R7)
+    assert stash.scene["rating100"] == 80
+    rec = json.loads(sm.LEDGER.read_text(encoding="utf-8").splitlines()[0])
+    assert (rec["kind"], rec["id"], rec["what"], rec["before"], rec["after"]) == ("scene", "5", "rating", None, 80)  # R9
+    assert "되돌렸어요" in sm.undo()
+    assert stash.scene["rating100"] is None
+    assert sm.undo() == "되돌릴 것이 없어요"                    # 같은 것을 두 번 되돌리지 않는다 (R10)
+
+
+def test_nothing_on_screen_asks_instead_of_writing(stash):
+    stash.now = {"kind": "other", "page_kind": "scenes"}
+    out = sm.set_rating(5)
+    assert out.startswith("못 했어요") and "물어보세요" in out and stash.scene["rating100"] is None
+    stash.now = None
+    assert "물어보세요" in sm.add_o()
+    stash.now = {"kind": "gallery", "id": "9"}
+    assert "물어보세요" in sm.add_marker("사정")                 # 화면은 갤러리 — 영상 마커를 달 곳이 아니다
+    assert not sm.LEDGER.exists()
+
+
+def test_tags_by_near_name_and_undo(stash):
+    assert sm.edit_tags(add=["거우"]).endswith("+거유")      # 받아쓰기 실수 「거우」 → 거유 (R11)
+    assert [t["name"] for t in stash.scene["tags"]] == ["거유"]
+    sm.edit_tags(add=["자위"], remove=["거유"])
+    assert [t["name"] for t in stash.scene["tags"]] == ["자위"]
+    sm.undo()
+    assert [t["name"] for t in stash.scene["tags"]] == ["거유"]
+    assert "못 했어요" in sm.edit_tags(add=["없는태그"])
+
+
+def test_performer_aliases_are_one_but_two_people_ask(stash):
+    assert sm.performer_id("seto kanna") == "1"
+    assert sm.performer_id("瀬戸環奈") == "1"
+    with pytest.raises(sm.Ask, match="여럿"):
+        sm.performer_id("Seto")                                  # Kanna Seto 와 Mina Seto
+    with pytest.raises(sm.Ask, match="있는 출연자: .*Kanna Seto"):
+        sm.performer_id("세토 칸나")                             # 글자가 달라 못 맞추면 있는 이름을 보여 다시 고르게
+
+
+def test_marker_at_playing_time_and_undo(stash):
+    assert "1:15 에 마커 「사정」" in sm.add_marker("사정")
+    assert stash.markers[0]["seconds"] == 75.4 and stash.markers[0]["primary_tag_id"] == "4"
+    sm.undo()
+    assert stash.markers == []
+
+
+def test_number_without_kind_asks(stash):
+    assert "종류" in sm.set_rating(4, id="5") and stash.scene["rating100"] is None   # 갤러리 5 일 수도 있다
+
+
+def test_undo_that_fails_is_skipped_next_time(stash, monkeypatch):
+    sm.set_rating(3)
+    sm.add_marker("사정")
+    stash.markers.clear()                                       # 주인님이 Stash 화면에서 먼저 지웠다
+    orig = stash.__call__
+
+    def gone(query, variables=None):
+        if "sceneMarkerDestroy" in query:
+            raise sm.Ask("마커가 없어요")
+        return orig(query, variables)
+    monkeypatch.setattr(sm, "gql", gone)
+    assert "건너뛰어요" in sm.undo()
+    assert "되돌렸어요" in sm.undo() and stash.scene["rating100"] is None   # 막힌 마커를 건너뛰고 그 앞 별점으로
+
+
+def test_o_and_undo(stash):
+    assert "O 1" in sm.add_o()
+    sm.undo()
+    assert stash.scene["o_counter"] == 0
+
+
+def test_delete_is_soft_and_undo_restores(stash):
+    assert "휴지통" in sm.delete()
+    assert stash.plugin_calls == [{"mode": "soft_delete", "file_paths": ["D:/v/a.mp4"], "require_trash": True}]   # R6
+    sm.undo()
+    assert stash.plugin_calls[-1] == {"mode": "restore", "kind": "scene", "id": "5"}
+
+
+def test_open_item_hands_screen_command_to_bridge(stash, monkeypatch):
+    monkeypatch.setattr(sm, "_wait_screen", lambda kind, id, secs=4.0: True)
+    assert sm.open_item("scene", "5", at_seconds=30, play=True).startswith("열었어요")
+    assert stash.orders == [{"do": "go", "path": "/scenes/5?t=30&autoplay=true"}]
+    stash.now = {"kind": "gallery", "id": "9"}
+    assert "라이트박스" in sm.player("flip", 1)                 # 라이트박스가 안 열려 있다
+    stash.now = {"kind": "gallery", "id": "9", "page": 3, "total": 20}
+    assert sm.player("page", 10) == "보냈어요" and stash.orders[-1] == {"do": "page", "to": 10}
+
+
+def test_stash_and_bridge_down_say_why():
+    out = sm.set_rating(3, kind="scene", id="5")                 # 진짜 gql — 127.0.0.1:1 은 곧바로 거절
+    assert out.startswith("못 했어요") and "Stash" in out
+    out = sm.set_rating(3)                                       # 진짜 bridge — 「이거」를 못 물음
+    assert out.startswith("못 했어요") and "다리" in out

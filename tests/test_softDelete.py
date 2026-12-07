@@ -58,7 +58,8 @@ def run_main(monkeypatch, capsys, args):
     """Stash 가 부르는 것처럼 — 표준 입력 JSON 으로 main() 을 부르고 출력 JSON 을 돌려준다"""
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps({"args": args}).encode())))
     sd.main()
-    return json.loads(capsys.readouterr().out)
+    d = json.loads(capsys.readouterr().out)
+    return d.get("output", d)      # 잘되면 {"output": …}, 막히면 {"error": …}
 
 
 def test_scene_soft_delete_then_restore_relinks(stash, monkeypatch, capsys):
@@ -159,3 +160,15 @@ def test_restore_primary_not_doubled(stash, monkeypatch, capsys):
         c.execute("INSERT INTO scenes_files VALUES (5, 11, 1)")
     sd.restore(stash["db"], "scene", 5)
     assert sorted(q(stash["db"], "SELECT file_id, `primary` FROM scenes_files")) == [(10, 0), (11, 1)]
+
+
+def test_maid_delete_refuses_without_trash_or_file(stash, monkeypatch, capsys):
+    """스태쉬mcp 지우기(require_trash) — 되살릴 수 없게 되는 경우는 아무것도 안 하고 거절한다 (spec 06 R6)"""
+    path = str(stash["lib"] / "a.mp4")
+    args = {"mode": "soft_delete", "file_paths": [path], "require_trash": True}
+    monkeypatch.setattr(sd, "get_trash_path", lambda: None)
+    assert "휴지통" in run_main(monkeypatch, capsys, args)["error"]
+    monkeypatch.setattr(sd, "get_trash_path", lambda: stash["trash"])
+    gone = {**args, "file_paths": [str(stash["lib"] / "없음.mp4"), path]}
+    assert "디스크에 없는" in run_main(monkeypatch, capsys, gone)["error"]
+    assert Path(path).exists() and q(stash["db"], "SELECT * FROM scenes_files") == [(5, 10, 1)]   # 하나도 안 건드렸다

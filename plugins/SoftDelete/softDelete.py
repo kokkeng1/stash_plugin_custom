@@ -245,6 +245,11 @@ def restore(db_path, kind, item_id):
     return {"restored": restored, "errors": errors}
 
 
+def reply(out):
+    """Stash raw 플러그인 출력 모양 {"output": …} — runPluginOperation 이 output 을 돌려준다(스태쉬mcp 가 결과를 읽게)"""
+    sys.stdout.write(json.dumps({"output": out}))
+
+
 def main():
     try:
         raw = sys.stdin.buffer.read().decode("utf-8")
@@ -258,19 +263,19 @@ def main():
             n = log_deletions(records)
             reflect = sum(1 for r in records if r.get("reflect", True))
             log(f"삭제 기록 {n}건 (추천에 반영 {reflect}건)")
-            sys.stdout.write(json.dumps({"logged": n}))
+            reply({"logged": n})
             return
         if mode == "soft_delete_gallery":
             out = soft_delete_gallery(get_db_path(), int(args.get("gallery_id")), get_trash_path())
             log(f"갤러리 휴지통으로 — 옮김 {len(out['moved'])}개 / 오류 {len(out['errors'])}개")
-            sys.stdout.write(json.dumps(out))
+            reply(out)
             return
         if mode == "restore":
             if args.get("kind") not in ("scene", "gallery"):
                 raise ValueError("kind 는 scene 또는 gallery")
             out = restore(get_db_path(), args["kind"], int(args.get("id")))
             log(f"되살림 {len(out['restored'])}개 / 오류 {len(out['errors'])}개")
-            sys.stdout.write(json.dumps(out))
+            reply(out)
             return
         if mode != "soft_delete":
             sys.stdout.write("{}")
@@ -288,6 +293,12 @@ def main():
 
         # 1. 물리 파일 삭제 — Stash 휴지통 폴더가 정해져 있으면 그리로 옮긴다
         trash = get_trash_path()
+        if args.get("require_trash"):    # 스태쉬mcp 지우기 — 되살릴 수 없게 되는 경우는 아무것도 안 하고 거절한다
+            if not trash:
+                raise RuntimeError("Stash 휴지통 폴더(delete_trash_path)가 정해져 있지 않아요 — 지우면 되살릴 수 없어요")
+            gone = [p for p in file_paths if not p or not os.path.exists(p)]
+            if gone:
+                raise RuntimeError(f"디스크에 없는 파일이 있어요(드라이브가 꺼졌을 수 있어요): {gone[0]}")
         links = scene_links(get_db_path(), [p for p in file_paths if p]) if trash else {}
         for path in file_paths:
             try:
@@ -321,11 +332,7 @@ def main():
             log(f"soft delete 완료 (오류 {len(errors)}개) — 삭제 {len(deleted)}개 / 스킵 {len(skipped)}개", "warning")
         else:
             log(f"soft delete 완료 — 삭제 {len(deleted)}개 / 스킵 {len(skipped)}개")
-        sys.stdout.write(json.dumps({
-            "deleted": deleted,
-            "skipped": skipped,
-            "errors":  errors,
-        }))
+        reply({"deleted": deleted, "skipped": skipped, "errors": errors})
 
     except Exception as e:
         log(f"플러그인 오류: {e}", "error")

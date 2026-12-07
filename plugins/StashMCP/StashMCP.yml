@@ -1,6 +1,6 @@
 name: 스태쉬mcp
-description: 지금 보는 영상·갤러리 쪽·이미지를 이 PC 의 메이드 프로그램(127.0.0.1:8766)에 알립니다 — 메이드가 옆에서 같이 보며 이야기하게. 로컬 전용
-version: 0.1.0
+description: 지금 보는 영상·갤러리 쪽·이미지를 이 PC 의 메이드 프로그램(127.0.0.1:8766)에 알리고, 메이드가 시킨 화면 이동·재생 조작을 받아 합니다. 도구 서버(stash_mcp.py)는 메이드 프로그램이 띄웁니다. 로컬 전용
+version: 0.2.0
 url: https://github.com/kokkeng1/stash_plugin_custom
 
 ui:
