@@ -326,7 +326,7 @@
   // Stash 의 지금 장을 targetId 로 옮긴다 (R18) — 아래 막대 별점·정보와 끌 때 돌아갈 장이 보던 장이 되게.
   // 같은 묶음(40장)이면 썸네일 클릭, 아니면 묶음 끝 장에서 좌우 키로 옆 묶음을 부른다
   async function moveStashTo(lb, targetId, order) {
-    var stuck = 0;
+    var stuck = 0, canJump = true;
     for (var guard = 0; guard < order.length + 5; guard++) {
       if (!lb.isConnected) return;
       var cur = stashCurrentId(lb);
@@ -337,12 +337,14 @@
       }
       if (cur === targetId) return;
       var navs = Array.prototype.slice.call(lb.querySelectorAll(".Lightbox-nav-image"));
-      var navIds = navs.map(function (n) {
-        var img = n.querySelector("img");
-        return img ? idFromSrc(img.src) : null;
-      });
+      // 썸네일 요소가 곧 img(움짤이면 video)다
+      var navIds = navs.map(function (n) { return idFromSrc(n.src); });
       var forward = order.indexOf(targetId) > order.indexOf(cur);
       var k = navIds.indexOf(targetId);
+      if (k < 0 && canJump) {
+        if (await jumpToBundle(lb, targetId, order)) continue;
+        canJump = false; // 못 건너뛰면 한 묶음씩
+      }
       var edge = forward ? navs.length - 1 : 0;
       if (k < 0 && navs.length && navIds[edge] !== cur) k = edge;
       if (k >= 0) {
@@ -357,6 +359,51 @@
       // Stash 는 장이 바뀐 화면을 그린 뒤에야 키 처리기를 새 장 기준으로 바꿔 단다 — 곧바로 누르면 같은 장으로 또 간다
       await new Promise(function (r) { setTimeout(r, 50); });
     }
+  }
+
+  // Stash 뷰어 속성(pageCallback·page·pageSize) — 화면에 버튼이 없어 React 내부에서 꺼낸다 (R39).
+  // 못 찾으면 null — 부르는 쪽은 한 묶음씩 가는 길로 돌아간다
+  function stashPaging(lb) {
+    var key = Object.keys(lb).find(function (k) { return k.indexOf("__reactFiber$") === 0; });
+    // 요소에 붙은 쪽은 React 의 지난 벌일 수 있어 page·images 는 낡았을 수 있다 — pageCallback·pageSize 만 쓴다
+    for (var f = key && lb[key]; f; f = f.return) {
+      var pr = f.memoizedProps;
+      if (pr && typeof pr.pageCallback === "function" && pr.pageSize) return pr;
+    }
+    return null;
+  }
+
+  // targetId 가 든 묶음을 바로 부른다. 묶음 안 자리는 부르는 쪽이 키로 맞춘다. 못 하면 false (R39)
+  async function jumpToBundle(lb, targetId, order) {
+    var pr = stashPaging(lb);
+    if (!pr) return false;
+    var bundleOf = function (id) { return Math.floor(order.indexOf(id) / pr.pageSize) + 1; };
+    var page = bundleOf(targetId);
+    if (page === bundleOf(stashCurrentId(lb))) return false;
+    var head = lb.querySelector(".Lightbox-header-indicator");
+    var headText = head && head.textContent;
+    pr.pageCallback({ page: page });
+    var inBundle = function () {
+      var c = stashCurrentId(lb);
+      return c && bundleOf(c) === page;
+    };
+    // 넘침 — 위 쪽수는 바뀌었고, 불러오는 중 표시 없이 장 칸은 그렸는데 지금 장이 없다
+    var overflow = function () {
+      var h = lb.querySelector(".Lightbox-header-indicator");
+      return h && h.textContent !== headText && !lb.querySelector(".LoadingIndicator") &&
+        lb.querySelector(".Lightbox-carousel") && !stashCurrentId(lb);
+    };
+    if (!(await waitUntil(function () { return !lb.isConnected || inBundle() || overflow(); }, 5000)) || !lb.isConnected) return false;
+    if (inBundle()) return true;
+    // 묶음만 바뀌고 장 번호는 그대로라 새 묶음이 더 짧으면 지금 장이 없다(빈 화면) — 왼쪽 키로 당겨 넣는다.
+    // 키 하나에 장 번호가 하나 준다. 묶음 안으로 들면 멈추므로 0 에서 앞 묶음으로 넘어가지 않는다
+    for (var i = 0; i < pr.pageSize && lb.isConnected && !stashCurrentId(lb); i++) {
+      syncingKey = true; // R24 끝 막기가 이 키를 잡지 않게
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      syncingKey = false;
+      await waitUntil(function () { return stashCurrentId(lb); }, 50);
+    }
+    return inBundle();
   }
 
   // 세로 화면은 .Lightbox 바로 밑에 두고 자리만 그림 칸에 맞춘다 —
@@ -1074,14 +1121,14 @@
     }, 1500);
   }
 
-  // 한 장씩 보기에서 마지막 장인가 — 다음으로 가면 Stash 는 첫 장으로 돈다 (R24)
-  function atLastPage() {
+  // 한 장씩 보기에서 그쪽 끝 장인가(forward = 마지막, 아니면 첫) — 더 가면 Stash 는 반대쪽 끝으로 돈다 (R24)
+  function atEdge(forward) {
     var p = pager;
     if (!p || !p.ids || !p.lb.isConnected || syncingKey || scrollActive(p.lb)) return false;
-    return stashCurrentId(p.lb) === p.ids[p.ids.length - 1];
+    return stashCurrentId(p.lb) === p.ids[forward ? p.ids.length - 1 : 0];
   }
 
-  function showEnd() {
+  function showEnd(forward) {
     var p = pager;
     var box = p.lb.querySelector(".kmv-pg-end");
     if (!box) {
@@ -1089,7 +1136,7 @@
       box.className = "kmv-pg-end";
       p.lb.appendChild(box);
     }
-    box.textContent = "마지막 장이에요 — 총 " + p.ids.length + "장";
+    box.textContent = (forward ? "마지막 장이에요" : "첫 장이에요") + " — 총 " + p.ids.length + "장";
     clearTimeout(box.kmvTimer);
     box.kmvTimer = setTimeout(function () { box.remove(); }, 2000);
     pagerFlash();
@@ -1103,34 +1150,38 @@
       if (pager && pager.lb.isConnected) pagerFlash();
     }, true);
 
-    // 오른쪽 키·오른쪽 1/3 클릭(키로 보낸다). 클릭 영역이 document 에 직접 보내는 키도 잡게 stopImmediatePropagation
+    // 좌우 키·좌우 1/3 클릭(키로 보낸다). 클릭 영역이 document 에 직접 보내는 키도 잡게 stopImmediatePropagation
     document.addEventListener("keydown", function (e) {
-      if (e.key !== "ArrowRight" || !atLastPage()) return;
+      var forward = e.key === "ArrowRight";
+      if ((!forward && e.key !== "ArrowLeft") || !atEdge(forward)) return;
       var t = e.target;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      showEnd();
+      showEnd(forward);
     }, true);
 
-    // 그림 칸 오른쪽 넘김 버튼
+    // 그림 칸 좌우 넘김 버튼
     window.addEventListener("click", function (e) {
       var b = e.target.closest && e.target.closest(".Lightbox-display > .Lightbox-navbutton");
-      if (!b || b !== b.parentNode.querySelector(".Lightbox-navbutton:last-of-type") || !atLastPage()) return;
+      if (!b) return;
+      var forward = b === b.parentNode.querySelector(".Lightbox-navbutton:last-of-type");
+      if (!atEdge(forward)) return;
       e.stopPropagation();
-      showEnd();
+      showEnd(forward);
     }, true);
 
-    // 그림 바닥에서 휠 아래 — 바닥이 보일 때만 막는다(긴 그림은 아래로 내려 읽어야 한다)
+    // 그림 바닥에서 휠 아래·그림 위에서 휠 위 — 그 끝이 보일 때만 막는다(긴 그림은 내려 읽어야 한다)
     window.addEventListener("wheel", function (e) {
+      var forward = e.deltaY > 0;
       // Shift 는 Stash 에서 두 모드를 뒤바꾼다
-      if (e.deltaY <= 0 || !atLastPage() || pager.panY === e.shiftKey || !e.target.closest || !e.target.closest(".Lightbox-display")) return;
+      if (!e.deltaY || !atEdge(forward) || pager.panY === e.shiftKey || !e.target.closest || !e.target.closest(".Lightbox-display")) return;
       var d = pager.lb.querySelector(".Lightbox-display").getBoundingClientRect();
       var img = Array.prototype.find.call(pager.lb.querySelectorAll(".Lightbox-carousel picture img, .Lightbox-carousel video"),
         function (i) { var r = i.getBoundingClientRect(); return r.width && r.left < innerWidth / 2 && r.right > innerWidth / 2; });
-      if (img && img.getBoundingClientRect().bottom > d.bottom + 2) return;
+      if (img && (forward ? img.getBoundingClientRect().bottom > d.bottom + 2 : img.getBoundingClientRect().top < d.top - 2)) return;
       e.stopPropagation();
-      showEnd();
+      showEnd(forward);
     }, true);
   }
 
