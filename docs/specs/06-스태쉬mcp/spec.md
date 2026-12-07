@@ -23,7 +23,7 @@
 
 | 번호 | 요구 | 확인 |
 |------|------|------|
-| R5 | MCP(stdio) 서버 하나에 도구를 모은다 — `info`·`find`·`open_item`·`open_search`·`player`·`set_rating`·`edit_tags`·`add_marker`·`add_o`·`delete`·`restore`·`undo`. 메이드 프로그램이 메이드 세션에만 붙인다 | `tests/test_stash_mcp.py` |
+| R5 | MCP(stdio) 서버 하나에 도구를 모은다 — `look`·`info`·`find`·`open_item`·`open_search`·`player`·`set_rating`·`edit_tags`·`add_marker`·`add_o`·`delete`·`restore`·`undo`. 메이드 프로그램이 메이드 세션에만 붙인다 | `tests/test_stash_mcp.py` |
 | R6 | 읽기·쓰기는 Stash GraphQL 로만. 지우기·되살리기는 softDelete 작업(runPluginOperation)으로 — 파일은 Stash 휴지통 폴더로, Stash 기록(별점·태그)은 남는다(spec 02 R10~R12) | `tests/test_stash_mcp.py` |
 | R7 | id 를 빼면 메이드 프로그램 다리(`GET /stash/state`)가 아는 지금 화면의 항목이 대상이다. 화면에 항목이 없거나 종류가 다르면 쓰지 않고 「물어보세요」를 돌려준다 | `tests/test_stash_mcp.py` |
 | R8 | 화면 움직이기는 다리(`POST /stash/cmd`)에 명령을 맡긴다. 항목 열기는 화면이 바뀌었는지 4초까지 보고 알린다 | 미확인 |
@@ -31,6 +31,7 @@
 | R10 | `undo` 는 장부에서 아직 안 되돌린 마지막 쓰기 하나를 이전 값으로 되돌린다 — 별점·태그는 이전 값으로, 마커는 지우고, O 는 올린 만큼 내리고, 지우기는 되살린다. 같은 것을 두 번 되돌리지 않는다 | `tests/test_stash_mcp.py` |
 | R11 | 태그 인자는 띄울 때 읽은 태그 목록 안에서만 고른다(enum). 출연자는 비슷한 이름(별칭 포함)도 찾고, 여럿이 비슷하면 묻는다 | `tests/test_stash_mcp.py` |
 | R12 | Stash·다리가 대답하지 않거나 막히면 오류로 끊지 않고 「못 했어요: 까닭」 글을 돌려준다 | `tests/test_stash_mcp.py` |
+| R13 | `look` 은 지금 화면을 글과 그림으로 돌려준다 — 그림은 메이드 프로그램 다리(`GET /stash/look`)가 Stash 에서 만든 것(영상 장면·갤러리 쪽·이미지). 볼 것이 없으면 글로 그렇다고 한다. 이미지 정보에는 그 그림이 속한 갤러리(작품) 이름도 | `tests/test_stash_mcp.py` |
 
 ## 하지 않는 것
 

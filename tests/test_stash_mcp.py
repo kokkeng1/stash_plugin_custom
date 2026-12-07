@@ -68,10 +68,13 @@ def stash(monkeypatch, tmp_path):
     monkeypatch.setattr(sm, "LEDGER", tmp_path / "ledger.jsonl")
     fake.now = {"kind": "scene", "id": "5", "pos": 75.4, "paused": False}
     fake.orders = []
+    fake.look = {"text": "[주인님이 지금 Stash 에서 보는 것] 영상 「가」", "note": "영상 「가」를 봄", "jpeg": "SlBH"}
 
-    def bridge(path, body=None):
+    def bridge(path, body=None, timeout=3):
         if path == "/stash/state":
             return {"now": fake.now}
+        if path == "/stash/look":
+            return fake.look
         fake.orders.append(body)
         return None
     monkeypatch.setattr(sm, "bridge", bridge)
@@ -80,7 +83,7 @@ def stash(monkeypatch, tmp_path):
 
 def test_all_tools_are_on_one_server():
     names = {t.name for t in asyncio.run(sm.mcp.list_tools())}
-    assert names == {"info", "find", "open_item", "open_search", "player", "set_rating", "edit_tags", "add_marker",
+    assert names == {"look", "info", "find", "open_item", "open_search", "player", "set_rating", "edit_tags", "add_marker",
                      "add_o", "delete", "restore", "undo"}
 
 
@@ -178,3 +181,23 @@ def test_stash_and_bridge_down_say_why():
     assert out.startswith("못 했어요") and "Stash" in out
     out = sm.set_rating(3)                                       # 진짜 bridge — 「이거」를 못 물음
     assert out.startswith("못 했어요") and "다리" in out
+
+
+def test_look_returns_words_and_picture(stash):
+    """look — 다리가 만든 그림을 MCP 그림으로 (spec 06 R13). 볼 것이 없으면 글로 말한다."""
+    out = asyncio.run(sm.mcp.call_tool("look", {}))
+    content = out.content
+    kinds = [c.type for c in content]
+    assert kinds == ["text", "image"] and content[1].data == "SlBH" and "영상 「가」" in content[0].text
+    stash.look = {"text": None}
+    assert "안 열려" in sm.look()[0]
+    stash.look = {"text": None, "why": "stash"}
+    assert "못 읽었어요" in sm.look()[0]                         # 보고는 있는데 Stash 가 늦다 — 「안 열려」라고 하지 않는다
+    stash.look = {"text": "갤러리 「나」, 표지·목록을 보는 중", "kind": "gallery", "jpeg": None}
+    assert "라이트박스" in sm.look()[1]
+
+
+def test_image_info_names_its_gallery(stash):
+    stash.scene  # noqa: B018
+    it = {"id": "3", "title": "", "rating100": None, "galleries": [{"id": "9", "title": "", "files": [{"path": "D:/m/작품.zip"}]}]}
+    assert "갤러리 9 「작품」" in sm.line("image", it)

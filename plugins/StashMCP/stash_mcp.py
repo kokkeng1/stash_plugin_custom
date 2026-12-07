@@ -23,7 +23,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional
 
-from mcp.server.mcpserver import MCPServer
+import base64
+
+from mcp.server.mcpserver import Image, MCPServer
 
 STASH = os.environ.get("STASH_URL", "http://localhost:9999").rstrip("/")
 BRIDGE = os.environ.get("MAID_BRIDGE", "http://127.0.0.1:8766").rstrip("/")
@@ -49,14 +51,16 @@ def gql(query: str, variables: dict | None = None) -> dict:
     return d.get("data") or {}
 
 
-def bridge(path: str, body: dict | None = None) -> dict | None:
+def bridge(path: str, body: dict | None = None, timeout: float = 3) -> dict | None:
     req = urllib.request.Request(BRIDGE + path, json.dumps(body).encode() if body is not None else None,
                                  headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=3) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
     except urllib.error.HTTPError as e:
         raise Ask(f"메이드 프로그램 다리가 거절했어요 ({e.code})")
+    except TimeoutError:
+        raise Ask("메이드 프로그램 다리가 늦어요 — 잠시 뒤 다시")
     except OSError:
         raise Ask("메이드 프로그램 다리(8766)가 안 열려 있어요 — 화면 일은 못 해요")
     return json.loads(raw) if raw else None
@@ -129,7 +133,7 @@ FIELDS = {
     "scene": "id title date rating100 o_counter play_count resume_time files{path duration} tags{id name} "
              "performers{name} studio{name} scene_markers{id title seconds primary_tag{name}}",
     "gallery": "id title date rating100 image_count files{path} folder{path} tags{id name} performers{name} studio{name}",
-    "image": "id title rating100 o_counter tags{id name} performers{name} galleries{id title}",
+    "image": "id title rating100 o_counter tags{id name} performers{name} galleries{id title files{path} folder{path}}",
 }
 FIND = {"scene": "findScene", "gallery": "findGallery", "image": "findImage"}
 UPDATE = {"scene": ("sceneUpdate", "SceneUpdateInput"), "gallery": ("galleryUpdate", "GalleryUpdateInput"),
@@ -168,6 +172,8 @@ def line(kind: str, it: dict) -> str:
         bits.append(f"본 횟수 {it.get('play_count') or 0}")
     if kind == "gallery":
         bits.append(f"{it.get('image_count')}쪽")
+    if kind == "image" and it.get("galleries"):     # 만화 한 쪽이면 작품 이름은 갤러리 쪽에 있다
+        bits.append("갤러리 " + ", ".join(f"{g['id']} 「{_name(g)}」" for g in it["galleries"][:2]))
     return " · ".join(bits)
 
 
@@ -234,6 +240,28 @@ def info(kind: Optional[Kind] = None, id: Optional[str] = None) -> str:
         if "page" in now:
             out.append(f"지금 {now['page']} / {now.get('total')}쪽")
     return "\n".join(out)
+
+
+@mcp.tool(structured_output=False)
+def look() -> list:
+    """주인님이 지금 Stash 화면에서 보는 것을 본다 — 영상은 지금 장면, 갤러리는 보고 있는 쪽 그림, 이미지는 그 그림과 짧은 설명.
+    「이 장면 어때」「이거 누구야」처럼 화면을 두고 말할 때 먼저 부른다."""
+    try:
+        d = bridge("/stash/look", timeout=10) or {}
+    except Ask as e:
+        return [f"못 했어요: {e}"]
+    if not d.get("text"):
+        if d.get("why") == "stash":
+            return ["못 했어요: 주인님이 보는 항목을 Stash 에서 못 읽었어요(Stash 가 늦거나 꺼졌을 수 있어요)"]
+        return ["지금 Stash 화면에 영상·갤러리·이미지가 안 열려 있어요(또는 Stash 창이 안 보여요)"]
+    out: list = [d["text"]]
+    if d.get("jpeg"):
+        out.append(Image(data=base64.b64decode(d["jpeg"]), format="jpeg"))
+    elif d.get("kind") == "gallery":
+        out.append("(그림은 없어요 — 갤러리 표지·목록 화면이라 라이트박스를 열어야 쪽 그림이 와요)")
+    else:
+        out.append("(그림을 못 만들었어요)")
+    return out
 
 
 Sort = Literal["new", "rating", "random", "most_played", "least_recent"]
