@@ -1,6 +1,7 @@
 import sys
 import json
 import os
+import shutil
 import sqlite3
 from datetime import datetime
 
@@ -25,6 +26,32 @@ def get_deletion_log_path():
     # 플러그인 폴더 밖에 둔다 — 플러그인을 다시 설치·업데이트해도 기록이 남게
     # {stash}/softDelete-deletions.jsonl — stash-recommender가 읽는다
     return os.path.join(os.path.dirname(get_db_path()), "softDelete-deletions.jsonl")
+
+
+def get_trash_path():
+    """Stash 설정 「휴지통 폴더」(config.yml 의 delete_trash_path). 없으면 None — 그때는 예전처럼 바로 지운다"""
+    cfg = os.path.join(os.path.dirname(get_db_path()), "config.yml")
+    try:
+        with open(cfg, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("delete_trash_path:"):
+                    # shortcut: 따옴표 안 이스케이프·줄 끝 주석은 풀지 않는다, Stash 가 그렇게 쓰기 시작하면 yaml 로 읽는다
+                    v = line.split(":", 1)[1].strip().strip('"').strip("'")
+                    return v or None
+    except FileNotFoundError:
+        pass    # 다른 OSError 는 올려 보낸다 — 휴지통이 켜져 있을지 모르는데 바로 지우지 않게
+    return None
+
+
+def move_to_trash(path, trash):
+    """파일을 휴지통 폴더로 옮긴다. 같은 이름이 있으면 뒤에 번호를 붙인다"""
+    os.makedirs(trash, exist_ok=True)
+    base, ext = os.path.splitext(os.path.basename(path))
+    dest, n = os.path.join(trash, base + ext), 1
+    while os.path.exists(dest):
+        dest, n = os.path.join(trash, f"{base} ({n}){ext}"), n + 1
+    shutil.move(path, dest)
+    return dest
 
 
 def log_deletions(records):
@@ -92,13 +119,17 @@ def main():
         skipped = []
         errors  = []
 
-        # 1. 물리 파일 삭제
+        # 1. 물리 파일 삭제 — Stash 휴지통 폴더가 정해져 있으면 그리로 옮긴다
+        trash = get_trash_path()
         for path in file_paths:
             try:
                 if not path:
                     continue
                 if os.path.exists(path):
-                    os.remove(path)
+                    if trash:
+                        log(f"휴지통으로 옮김: {move_to_trash(path, trash)}")
+                    else:
+                        os.remove(path)
                     deleted.append(path)
                 else:
                     skipped.append(path)
@@ -109,7 +140,7 @@ def main():
         # 2. scenes_files 연결 해제 (씬 및 파일 메타데이터는 유지, 경로만 삭제)
         try:
             db_path = get_db_path()
-            unlink_file_from_scene(db_path, file_paths)
+            unlink_file_from_scene(db_path, deleted + skipped)    # 옮기기에 실패한 파일은 연결을 남긴다
         except Exception as e:
             log(f"DB 경로 연결 해제 오류: {e}", "error")
             errors.append({"path": "DB", "error": str(e)})
