@@ -493,6 +493,7 @@
     lb.classList.remove("kmv-lb-scroll-active");
     var b = lb.querySelector(".kmv-scroll-indicator");
     if (b) b.remove();
+    refit(lb); // 숨어 있던 한 장 보기는 그림 칸 크기를 0 으로 쟀을 수 있다 (R38)
   }
 
   function setupLightboxScrollMode() {
@@ -693,6 +694,8 @@
   opacity: 0.8; background: rgba(255, 255, 255, 0.06);
 }
 .kmv-lb-scroll-active .kmv-zones { display: none; }
+.kmv-quiet .popover { visibility: hidden; }
+.kmv-resizing * { transition: none !important; }
 .kmv-ui-hidden .Lightbox-header,
 .kmv-ui-hidden .Lightbox-nav,
 .kmv-ui-hidden .Lightbox-navbutton,
@@ -811,6 +814,81 @@
       if (display) zones.setAttribute("data-zone", zone);
       else zones.removeAttribute("data-zone");
     });
+
+    // 창 크기가 바뀌면(전체화면 포함) 장 묶음이 미끄러지지 않게 넘김 효과를 끄고, 멈추면 그림을 다시 맞춘다 (R38)
+    var resizeTimer = null;
+    window.addEventListener("resize", function () {
+      var lb = document.querySelector(".Lightbox");
+      if (!lb) return;
+      lb.classList.add("kmv-resizing");
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () {
+        lb.classList.remove("kmv-resizing");
+        if (!scrollActive(lb)) refit(lb);
+      }, 300);
+    });
+
+    // 단축키 Home·End·F·Tab (R35~R37). document capture 로 받아 뒤 갤러리 페이지의 Mousetrap 키(f = 파일 정보 탭)보다 먼저 멈춘다.
+    // 세로 모드의 Home·End 는 그냥 흘려 R14 처리기가 받게 한다
+    document.addEventListener("keydown", function (e) {
+      var lb = document.querySelector(".Lightbox");
+      var t = e.target;
+      if (!lb || e.ctrlKey || e.altKey || e.metaKey || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) return;
+      var act;
+      if (e.key === "Home" || e.key === "End") {
+        if (!pager || !pager.ids || scrollActive(lb)) return;
+        act = function () { pagerJump(e.key === "Home" ? 0 : pager.ids.length - 1); };
+      } else if (e.key === "f" || e.key === "F") {
+        var fs = lb.querySelector('button[title="Toggle Fullscreen"]');
+        if (!fs) return;
+        act = function () { fs.click(); };
+      } else if (e.key === "Tab") {
+        if (scrollActive(lb)) return;
+        act = function () { toggleFitMode(lb); };
+      } else return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) act(); // 누르고 있어도 한 번만 — Tab 반복은 설정 저장 요청을, F 반복은 전체화면 깜빡임을 낸다
+    }, true);
+  }
+
+  // Stash 옵션 창을 안 보이게 열고 fn(표시 방식 칸)을 부른 뒤 닫는다.
+  // 열고 닫기만 해도 뷰어가 다시 그려지며 그림 칸 크기를 새로 잰다 — Stash 는 창 크기 변화를 따로 듣지 않는다
+  async function withOptions(lb, fn) {
+    var optBtn = lb.querySelector(".Lightbox-header-options-icon button");
+    if (!optBtn) return;
+    // 같은 id 의 숨은 칸(넓은 화면용 옵션)이 페이지에 하나 더 있다 — 옵션 창 안의 것만
+    var find = function () { return document.querySelector(".popover #displayMode"); };
+    // shortcut: 사용자가 옵션 창을 열어 둔 채 창 크기가 바뀌면 다시 그리지 않아 refit 이 안 된다. 드물어 둔다
+    var wasOpen = !!document.querySelector(".popover.show #displayMode"); // 닫히며 흐려지는 중인 창은 열림으로 치지 않는다
+    document.body.classList.add("kmv-quiet");
+    try {
+      if (!wasOpen) optBtn.click();
+      if (!(await waitUntil(find, 1000))) return;
+      if (fn) fn(find());
+      if (!wasOpen) {
+        optBtn.click();
+        // 닫힘 효과(흐려지기) 동안 창이 남아 있다 — 다 빠진 뒤에 숨김을 푼다
+        await waitUntil(function () { return !document.querySelector(".Lightbox .popover"); }, 500);
+      }
+    } finally {
+      document.body.classList.remove("kmv-quiet");
+    }
+  }
+
+  // 「화면 맞춤」↔「폭 맞춤」 (R37)
+  function toggleFitMode(lb) {
+    return withOptions(lb, function (sel) {
+      var next = sel.value === "FIT_XY" ? "FIT_X" : "FIT_XY";
+      // React 가 관리하는 칸이라 값 설정기를 직접 불러야 change 를 알아챈다
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(sel, next);
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+
+  // 그림을 지금 그림 칸 크기에 다시 맞춘다 (R38)
+  function refit(lb) {
+    if (lb.isConnected) return withOptions(lb, null);
   }
 
   // ── 쪽 표시·쪽 고르기·끝 안내 (spec R20~R24) ──────────────────────────────
