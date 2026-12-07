@@ -70,20 +70,23 @@
   position: absolute;
   width: 100%;
   opacity: 0;
+  pointer-events: none;
   background-color: #0008;
-  transition: opacity 0.5s ease;
+  transition: opacity 0.15s ease;
 }
-.Lightbox-footer { bottom: 0; }
+/* 아래 막대(별점·O·제목)는 위 막대 바로 밑 둘째 줄로 (R10).
+   위 막대 안에서 펼치는 챕터 메뉴, 그 밑으로 뜨는 옵션 창이 둘째 줄에 덮이지 않게 z-index 를 올린다 */
+.Lightbox-footer { top: 4rem; }
+.Lightbox-header { z-index: 10000; }
+.Lightbox .popover { z-index: 10001; }
 .Lightbox-navbutton {
   opacity: 0;
-  transition: opacity 0.5s ease;
+  transition: opacity 0.15s ease;
 }
 .Lightbox-navbutton:hover,
-.Lightbox-header:hover,
-.Lightbox-footer:hover,
 .kmv-ui-active .Lightbox-navbutton,
-.kmv-ui-active .Lightbox-header,
-.kmv-ui-active .Lightbox-footer { opacity: 1; }
+.kmv-ui-top .Lightbox-header,
+.kmv-ui-top .Lightbox-footer { opacity: 1; pointer-events: auto; }
 `;
 
   const CSS_DARK_BACKGROUND = `
@@ -725,18 +728,15 @@
 
   // ── 화면 조작: 뒤로 가기로 닫기 + 클릭 영역 (spec R7~R11) ───────────────
 
+  var TOP_ZONE_REM = 8.5; // 위 막대 4rem + 그 밑으로 옮긴 아래 막대 4.5rem (Stash lightbox.scss)
+
   var CSS_VIEWER_CONTROLS = `
 .kmv-zones {
   position: absolute; top: 0; left: 0; right: 0; bottom: 0;
   display: flex; pointer-events: none; z-index: 5;
 }
-.kmv-zones > div {
-  flex: 1; display: flex; align-items: center; justify-content: center;
-  color: #fff; font-size: 1.4rem; opacity: 0; transition: opacity 0.2s, background 0.2s;
-  text-shadow: 0 0 6px #000;
-}
+.kmv-zones > div { flex: 1; opacity: 0; transition: opacity 0.2s, background 0.2s; }
 .kmv-ui-active .kmv-zones[data-zone="prev"] > [data-z="prev"],
-.kmv-ui-active .kmv-zones[data-zone="menu"] > [data-z="menu"],
 .kmv-ui-active .kmv-zones[data-zone="next"] > [data-z="next"] {
   opacity: 0.8; background: rgba(255, 255, 255, 0.06);
 }
@@ -834,6 +834,7 @@
 
     // 영역 표시 막은 여기서 만든다 — Stash 가 쪽 묶음을 바꿀 때 그림 칸을 새로 만들어 미리 넣은 막이 사라진다
     var uiTimer = null, uiAnchor = null, lastZone = null;
+    var remPx = parseFloat(getComputedStyle(document.documentElement).fontSize);
     window.addEventListener("mousemove", function (e) {
       var lb = document.querySelector(".Lightbox");
       if (!lb) return;
@@ -847,14 +848,19 @@
         uiAnchor = { x: e.clientX, y: e.clientY };
         lb.classList.add("kmv-ui-active");
         clearTimeout(uiTimer);
-        uiTimer = setTimeout(function () { lb.classList.remove("kmv-ui-active"); }, 2000);
+        uiTimer = setTimeout(function () { lb.classList.remove("kmv-ui-active"); }, 1000);
       }
+      // 위 막대 두 줄(4rem + 4.5rem)은 마우스가 그 높이 안에 있을 때만. 맨 끝까지 안 올려도 되게 두 줄 높이 전체를 잡는다
+      // 옵션 창·챕터 메뉴가 열려 있으면 그 아래로 내려가도 막대를 둔다 — 챕터 메뉴는 위 막대 안이라 같이 숨는다
+      lb.classList.toggle("kmv-ui-top", e.clientY < TOP_ZONE_REM * remPx ||
+        !!lb.querySelector(".popover, .Lightbox-header .dropdown-menu.show"));
       lastZone = zone;
       var zones = (display || lb).querySelector(".kmv-zones");
       if (display && !zones) {
         zones = document.createElement("div");
         zones.className = "kmv-zones";
-        zones.innerHTML = '<div data-z="prev">‹ 이전</div><div data-z="menu">메뉴</div><div data-z="next">다음 ›</div>';
+        // 글씨는 넣지 않는다 — Stash 좌우 화살표 버튼과 겹쳐 보인다 (R9)
+        zones.innerHTML = '<div data-z="prev"></div><div data-z="menu"></div><div data-z="next"></div>';
         display.appendChild(zones);
       }
       if (!zones) return;
