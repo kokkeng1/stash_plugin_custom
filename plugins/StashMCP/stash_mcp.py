@@ -208,11 +208,19 @@ mcp = MCPServer("stash", instructions=(
     "도구가 「물어보세요」를 돌려주면 쓰지 말고 주인님께 묻는다. 「취소」·「방금 거 되돌려」면 undo."))
 
 
+def gate():
+    """메이드 프로그램이 지금 Stash 를 쓰게 하나 — 개인 모드가 꺼져 있으면 아무 도구도 안 한다(메이드 프로그램 spec 12 R34).
+    다리가 안 열려 있거나 옛 다리라 모르면 쓰지 않는다."""
+    if not (bridge("/stash/gate") or {}).get("open"):
+        raise Ask("지금은 Stash 를 쓸 수 없어요 — 메이드 프로그램의 개인 모드가 꺼져 있어요")
+
+
 def tool(fn):
-    """Ask 는 오류가 아니라 메이드가 읽을 글로 — 「못 했어요: …」."""
+    """Ask 는 오류가 아니라 메이드가 읽을 글로 — 「못 했어요: …」. 무엇을 하든 먼저 문(gate)을 본다."""
     @functools.wraps(fn)
     def run(*a, **k):
         try:
+            gate()
             return fn(*a, **k)
         except Ask as e:
             return f"못 했어요: {e}"
@@ -247,6 +255,7 @@ def look() -> list:
     """주인님이 지금 Stash 화면에서 보는 것을 본다 — 영상은 지금 장면, 갤러리는 보고 있는 쪽 그림, 이미지는 그 그림과 짧은 설명.
     「이 장면 어때」「이거 누구야」처럼 화면을 두고 말할 때 먼저 부른다."""
     try:
+        gate()
         d = bridge("/stash/look", timeout=10) or {}
     except Ask as e:
         return [f"못 했어요: {e}"]

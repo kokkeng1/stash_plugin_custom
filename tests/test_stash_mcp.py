@@ -70,7 +70,11 @@ def stash(monkeypatch, tmp_path):
     fake.orders = []
     fake.look = {"text": "[주인님이 지금 Stash 에서 보는 것] 영상 「가」", "note": "영상 「가」를 봄", "jpeg": "SlBH"}
 
+    fake.gate = True
+
     def bridge(path, body=None, timeout=3):
+        if path == "/stash/gate":
+            return {"open": fake.gate}
         if path == "/stash/state":
             return {"now": fake.now}
         if path == "/stash/look":
@@ -176,11 +180,21 @@ def test_open_item_hands_screen_command_to_bridge(stash, monkeypatch):
     assert sm.player("page", 10) == "보냈어요" and stash.orders[-1] == {"do": "page", "to": 10}
 
 
-def test_stash_and_bridge_down_say_why():
+def test_stash_and_bridge_down_say_why(monkeypatch):
+    out = sm.set_rating(3)                                       # 진짜 bridge — 문을 못 물음, 아무것도 안 한다
+    assert out.startswith("못 했어요") and "다리" in out
+    monkeypatch.setattr(sm, "gate", lambda: None)
     out = sm.set_rating(3, kind="scene", id="5")                 # 진짜 gql — 127.0.0.1:1 은 곧바로 거절
     assert out.startswith("못 했어요") and "Stash" in out
-    out = sm.set_rating(3)                                       # 진짜 bridge — 「이거」를 못 물음
-    assert out.startswith("못 했어요") and "다리" in out
+
+
+def test_closed_gate_does_nothing(stash):
+    """메이드 프로그램의 개인 모드가 꺼져 있으면 어떤 도구도 Stash 에 쓰거나 화면을 움직이지 않는다 (R14)."""
+    stash.gate = False
+    assert "개인 모드" in sm.set_rating(4) and stash.scene["rating100"] is None
+    assert "개인 모드" in sm.open_item("scene", "5") and stash.orders == []
+    assert "개인 모드" in sm.info()
+    assert "개인 모드" in sm.look()[0]
 
 
 def test_look_returns_words_and_picture(stash):
