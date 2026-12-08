@@ -79,12 +79,17 @@
 .Lightbox-footer { top: 4rem; }
 .Lightbox-header { z-index: 10000; }
 .Lightbox .popover { z-index: 10001; }
+/* 넘김 화살표는 마우스가 그 칸(좌 1/3·우 1/3)에 있을 때만 또렷하게, 아니면 투명 (R9).
+   Stash 기본은 흰색 40% 라 밝은 그림 위에서 안 보여 진하게·그림자를 주고, 칸 표시 막(z-index 5) 위로 올린다 */
 .Lightbox-navbutton {
+  position: relative;
   opacity: 0;
   transition: opacity 0.15s ease;
 }
+.Lightbox-navbutton .fa-icon { opacity: 1; filter: drop-shadow(0 0 3px #000); }
 .Lightbox-navbutton:hover,
-.kmv-ui-active .Lightbox-navbutton,
+.Lightbox-display:has(> .kmv-zones[data-zone="prev"]) > .Lightbox-navbutton:first-of-type,
+.Lightbox-display:has(> .kmv-zones[data-zone="next"]) > .Lightbox-navbutton:last-of-type,
 .kmv-ui-top .Lightbox-header,
 .kmv-ui-top .Lightbox-footer { opacity: 1; pointer-events: auto; }
 `;
