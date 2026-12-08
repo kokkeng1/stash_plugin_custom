@@ -53,6 +53,9 @@ class FakeStash:
         if "runPluginOperation" in query:
             self.plugin_calls.append(v["a"])
             return {"runPluginOperation": {"deleted": v["a"].get("file_paths", []), "errors": []}}
+        if "findGallery(" in query:
+            return {"findGallery": {"id": "9", "title": "나", "image_count": 96, "files": [], "folder": None, "tags": [],
+                                    "performers": []} if v["id"] == "9" else None}
         if "findPerformers" in query:
             return {"findPerformers": {"performers": [
                 {"id": "1", "name": "Kanna Seto", "alias_list": ["Seto Kanna", "瀬戸環奈"]},
@@ -215,3 +218,11 @@ def test_image_info_names_its_gallery(stash):
     stash.scene  # noqa: B018
     it = {"id": "3", "title": "", "rating100": None, "galleries": [{"id": "9", "title": "", "files": [{"path": "D:/m/작품.zip"}]}]}
     assert "갤러리 9 「작품」" in sm.line("image", it)
+
+
+def test_gallery_info_page_total_falls_back_to_image_count(stash):
+    """라이트박스 기본 모드는 total 을 안 보낸다 — 「None쪽」 대신 갤러리 장 수 (R1)."""
+    stash.now = {"kind": "gallery", "id": "9", "page": 21}
+    assert "지금 21 / 96쪽" in sm.info()
+    stash.now = {"kind": "gallery", "id": "9", "page": 21, "total": 50}
+    assert "지금 21 / 50쪽" in sm.info()

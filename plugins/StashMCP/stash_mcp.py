@@ -246,7 +246,8 @@ def info(kind: Optional[Kind] = None, id: Optional[str] = None) -> str:
         if "pos" in now:
             out.append(f"지금 {int(now['pos']) // 60}:{int(now['pos']) % 60:02d} {'멈춤' if now.get('paused') else '재생 중'}")
         if "page" in now:
-            out.append(f"지금 {now['page']} / {now.get('total')}쪽")
+            total = now.get("total") or it.get("image_count")     # 플러그인은 만화 뷰어일 때만 total 을 보낸다 — 그 밖엔 갤러리 장 수
+            out.append(f"지금 {now['page']}" + (f" / {total}쪽" if total else "쪽"))
     return "\n".join(out)
 
 
