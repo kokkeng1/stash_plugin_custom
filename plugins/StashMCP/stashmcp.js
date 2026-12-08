@@ -5,7 +5,16 @@
   var URL_NOW = "http://127.0.0.1:8766/stash/now";
   var URL_CMD = "http://127.0.0.1:8766/stash/cmd";   // 메이드가 맡긴 화면 명령 (VoiceClaude spec 12 R29) — 보이는 창만 가져간다
   var TICK = 1000, HEARTBEAT = 5000;
-  var last = "", lastAt = 0, failUntil = 0;
+  var last = "", lastAt = 0, failUntil = 0, why = "first";
+
+  // 콘솔 줄 — 앞 시각은 메이드 프로그램 app.log 「[스태시] 화면 알림 … 플러그인이 HH:MM:SS.mmm 에 보냄」과 같은 모양이라 맞춰 볼 수 있다
+  function stamp(t) {
+    var d = new Date(t), p = function (n, w) { return String(n).padStart(w || 2, "0"); };
+    return p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()) + "." + p(d.getMilliseconds(), 3);
+  }
+  function note() {
+    console.info.apply(console, ["[스태쉬mcp] " + stamp(Date.now())].concat([].slice.call(arguments)));
+  }
 
   // 갤러리 전체 기준 쪽. Stash 표시 「3 / 30」은 갤러리 화면 한 페이지(주소 p·perPage, 기본 40장) 묶음 안 번호라
   // (p-1)*perPage 를 더한다 — 전체 장 수는 몰라 total 을 안 보내고 프로그램이 갤러리 장 수를 쓴다.
@@ -69,6 +78,7 @@
 
   function run(c) {
     var v = document.querySelector("video"), pg = lightboxPage();
+    note("메이드 명령", JSON.stringify(c), pg ? "지금 " + pg.page + "쪽" : "");
     if (c.do === "go") go(c.path);
     else if (c.do === "play" && v) v.play().catch(function () {});   // 브라우저가 소리 재생을 막아도 조용히
     else if (c.do === "pause" && v) v.pause();
@@ -76,7 +86,7 @@
     else if (c.do === "skip" && v) v.currentTime = Math.max(0, v.currentTime + c.by);
     else if (c.do === "page" && pg) goPage(Math.max(1, Math.round(c.to)));
     else if (c.do === "flip" && pg) goPage(Math.max(1, pg.page + Math.round(c.by)));
-    last = "";            // 바뀐 화면을 바로 알린다
+    last = ""; why = "command";   // 바뀐 화면을 바로 알린다
   }
 
   function poll() {
@@ -84,12 +94,19 @@
       .then(function (r) { return r.status === 200 ? r.json() : null; })
       .then(function (c) {
         if (c) { try { run(c); } catch (e) { console.warn("[스태쉬mcp] 명령 실패", c, e); } }   // 명령 하나가 틀려도 알림은 이어 간다
-      }, function () { failUntil = Date.now() + 30000; });
+      }, function () { fail("명령 가져오기"); });
   }
 
-  function send(d) {
-    fetch(URL_NOW, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(d) })
-      .catch(function () { failUntil = Date.now() + 30000; });   // 프로그램이 꺼져 있으면 잠깐 쉰다 — 콘솔 오류가 쌓이지 않게
+  // 프로그램에 못 닿음 — 30초 쉰다(콘솔 오류가 쌓이지 않게). 쉬기 시작할 때 한 번만 남긴다
+  function fail(what) {
+    if (Date.now() >= failUntil) note(what + " 실패 — 30초 쉼 (프로그램 꺼짐?)");
+    failUntil = Date.now() + 30000;
+  }
+
+  function send(d, keepalive) {
+    fetch(URL_NOW, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(d), keepalive: !!keepalive })
+      .then(function (r) { if (!r.ok) note("보내기 거절", r.status, d.why); },   // 프로그램이 모양을 거부함(400)·막음(403)
+            function () { fail("보내기"); });
   }
 
   setInterval(function () {
@@ -99,9 +116,18 @@
     if (t < failUntil && key === last) return;
     if (d.visible && t >= failUntil) poll();
     if (key !== last || t - lastAt >= HEARTBEAT) {
-      last = key; lastAt = t;
+      d.at = t; d.why = key !== last ? why : "heartbeat";
+      if (key !== last) note("보냄", d.why, d.kind, d.id || d.page_kind || "", d.page ? d.page + "쪽" : "", d.visible ? "" : "(안 보임)");
+      last = key; lastAt = t; why = "change";
       send(d);
     }
   }, TICK);
-  document.addEventListener("visibilitychange", function () { last = ""; });
+  document.addEventListener("visibilitychange", function () { last = ""; why = "visibility"; });
+  // 탭·창을 닫을 때 — 안 보임을 바로 알린다(keepalive 라 닫힌 뒤에도 간다). 못 가도 프로그램은 알림이 끊긴 것으로 안다
+  window.addEventListener("pagehide", function () {
+    var d = now();
+    d.visible = false; d.at = Date.now(); d.why = "pagehide";
+    note("보냄 pagehide");
+    send(d, true);
+  });
 })();
