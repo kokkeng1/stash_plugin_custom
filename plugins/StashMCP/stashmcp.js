@@ -1,11 +1,15 @@
 // 스태쉬mcp — 지금 보는 것을 메이드 프로그램(127.0.0.1:8766)에 알린다. Stash 서버는 고치지 않는다 (VoiceClaude spec 12 R1)
 // 보는 것이 바뀌면 바로, 그대로면 HEARTBEAT 마다 다시 — 프로그램은 알림이 끊기면 「지금 보는 것」을 싣지 않는다 (R9)
+// 하트비트는 보이는 탭만 — 숨은 탭은 바뀔 때만 보낸다. 프로그램은 마지막 알림 하나만 쥐어 숨은 탭 하트비트가 보는 탭을 덮었다 (R16)
+// 같은 갤러리 안에서 쪽이 바뀌면 까닭 「page」 로 보낸다 — 프로그램이 쪽 넘김 이벤트로 받는다 (R17)
 (function () {
   "use strict";
   var URL_NOW = "http://127.0.0.1:8766/stash/now";
   var URL_CMD = "http://127.0.0.1:8766/stash/cmd";   // 메이드가 맡긴 화면 명령 (VoiceClaude spec 12 R29) — 보이는 창만 가져간다
   var TICK = 1000, HEARTBEAT = 5000;
   var last = "", lastAt = 0, failUntil = 0, why = "first";
+  var cmdUntil = 0;     // 메이드 명령으로 화면이 움직이는 동안(+1.5초) — 그 쪽 바뀜은 주인님 넘김(「page」)이 아니다
+  var shown = null;     // 이 탭이 마지막으로 보낸 [갤러리, 쪽] — 라이트박스가 닫히면 null 이라 다시 열 때는 넘김이 아니다
 
   // 콘솔 줄 — 앞 시각은 메이드 프로그램 app.log 「[스태시] 화면 알림 … 플러그인이 HH:MM:SS.mmm 에 보냄」과 같은 모양이라 맞춰 볼 수 있다
   function stamp(t) {
@@ -71,6 +75,7 @@
       if (me !== moving || !pg || pg.page === target) return;
       same = pg.page === last ? same + 1 : 0; last = pg.page;
       if (same > 50 || --left < 0) { console.warn("[스태쉬mcp] 쪽 이동 멈춤", target, pg.page); return; }
+      cmdUntil = Date.now() + 1500;
       document.dispatchEvent(new KeyboardEvent("keydown", { key: pg.page < target ? "ArrowRight" : "ArrowLeft", bubbles: true }));
       setTimeout(step, 80);
     })();
@@ -86,7 +91,7 @@
     else if (c.do === "skip" && v) v.currentTime = Math.max(0, v.currentTime + c.by);
     else if (c.do === "page" && pg) goPage(Math.max(1, Math.round(c.to)));
     else if (c.do === "flip" && pg) goPage(Math.max(1, pg.page + Math.round(c.by)));
-    last = ""; why = "command";   // 바뀐 화면을 바로 알린다
+    last = ""; why = "command"; cmdUntil = Date.now() + 1500;   // 바뀐 화면을 바로 알린다
   }
 
   function poll() {
@@ -115,8 +120,10 @@
     var t = Date.now();
     if (t < failUntil && key === last) return;
     if (d.visible && t >= failUntil) poll();
-    if (key !== last || t - lastAt >= HEARTBEAT) {
-      d.at = t; d.why = key !== last ? why : "heartbeat";
+    if (key !== last || (d.visible && t - lastAt >= HEARTBEAT)) {
+      var flip = key !== last && t >= cmdUntil && d.visible && d.kind === "gallery" && d.page && shown && shown[0] === d.id && shown[1] !== d.page;
+      shown = d.kind === "gallery" && d.page ? [d.id, d.page] : null;
+      d.at = t; d.why = flip ? "page" : key !== last ? why : "heartbeat";
       if (key !== last) note("보냄", d.why, d.kind, d.id || d.page_kind || "", d.page ? d.page + "쪽" : "", d.visible ? "" : "(안 보임)");
       last = key; lastAt = t; why = "change";
       send(d);
