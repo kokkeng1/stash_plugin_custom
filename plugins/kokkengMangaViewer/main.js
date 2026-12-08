@@ -268,14 +268,20 @@
     var cRect = scrollEl.getBoundingClientRect();
     var best = null;
     var bestArea = 0;
+    var prev = scrollEl.kmvCurRow, prevArea = 0;
     rows.forEach(function (row) {
       var rRect = row.getBoundingClientRect();
       var visible = Math.max(0, Math.min(rRect.bottom, cRect.bottom) - Math.max(rRect.top, cRect.top));
+      if (row === prev) prevArea = visible;
       if (visible > bestArea) {
         bestArea = visible;
         best = row;
       }
     });
+    // 두 장이 반반 걸치면 몇 px 차이로 번호가 왔다 갔다 한다 — 새 장이 화면 높이의 10% 넘게 더 보일 때만 바꾼다 (R40)
+    if (prev && prevArea > 0 && bestArea - prevArea < cRect.height * 0.1) best = prev;
+    if (scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 1 && rows.length) best = rows[rows.length - 1];   // 바닥이면 짧은 마지막 장도 잡는다
+    scrollEl.kmvCurRow = best;
     return best;
   }
 
